@@ -57,5 +57,8 @@
   pointer-events: none;
 }
 
-
-
+.twx-btn-progress {
+  margin-left: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

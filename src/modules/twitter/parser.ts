@@ -88,6 +88,28 @@ function walk(node: unknown, out: Map<string, TweetMedia>, seen: WeakSet<object>
   }
 }
 
+interface RawSyndicationTweet {
+  id_str?: string;
+  user?: { screen_name?: string };
+  mediaDetails?: RawMedia[];
+  quoted_tweet?: RawSyndicationTweet;
+}
+
+// Parses cdn.syndication.twimg.com/tweet-result, which is keyed by tweet ID and
+// therefore cannot mix up media of neighbouring tweets. When the tweet itself
+// has no media, the quoted tweet's media is what the user sees in the card.
+export function tweetFromSyndication(raw: unknown): TweetMedia | null {
+  const tweet = raw as RawSyndicationTweet | null;
+  if (!tweet?.id_str) return null;
+  const media = (tweet.mediaDetails ?? [])
+    .map(parseMediaItem)
+    .filter((m): m is MediaItem => m !== null);
+  if (media.length) {
+    return { tweetId: tweet.id_str, username: tweet.user?.screen_name ?? '', media };
+  }
+  return tweet.quoted_tweet ? tweetFromSyndication(tweet.quoted_tweet) : null;
+}
+
 function toOriginalPhotoUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);

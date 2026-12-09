@@ -709,13 +709,36 @@ function playlistParts(playlist: string, playlistUrl: string): string[] {
   return [absoluteUrl(mapUri, playlistUrl), ...segments.map((line) => absoluteUrl(line, playlistUrl))];
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_ATTEMPTS = 3;
+
+// A stalled segment request would otherwise keep the whole download pending
+// forever, so every request has a timeout and a few retries.
+async function fetchWithRetry(url: string): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= REQUEST_ATTEMPTS; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, { credentials: 'omit', signal: controller.signal });
+      if (response.ok || (response.status >= 400 && response.status < 500)) return response;
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      lastError = controller.signal.aborted ? new Error('request timed out') : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Media request failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+}
+
 async function fetchBuffer(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url, { credentials: 'omit' });
+  const response = await fetchWithRetry(url);
   if (!response.ok) throw new Error(`Media request failed (${response.status}).`);
   return response.arrayBuffer();
 }
 
-async function fetchParts(urls: string[]): Promise<ArrayBuffer[]> {
+async function fetchParts(urls: string[], onPart: () => void): Promise<ArrayBuffer[]> {
   const output = new Array<ArrayBuffer>(urls.length);
   let next = 0;
   await Promise.all(
@@ -723,32 +746,46 @@ async function fetchParts(urls: string[]): Promise<ArrayBuffer[]> {
       while (next < urls.length) {
         const index = next++;
         output[index] = await fetchBuffer(urls[index]);
+        onPart();
       }
     }),
   );
   return output;
 }
 
-export async function hlsToMp4(masterUrl: string): Promise<Blob> {
+export async function hlsToMp4(
+  masterUrl: string,
+  onProgress?: (fraction: number) => void,
+): Promise<Blob> {
   let selected: SelectedPlaylists;
   if (masterUrl.startsWith('twx-hls:')) {
     selected = JSON.parse(
       decodeURIComponent(masterUrl.slice('twx-hls:'.length)),
     ) as SelectedPlaylists;
   } else {
-    const masterResponse = await fetch(masterUrl, { credentials: 'omit' });
+    const masterResponse = await fetchWithRetry(masterUrl);
     if (!masterResponse.ok) {
       throw new Error(`HLS manifest request failed (${masterResponse.status}).`);
     }
     selected = selectPlaylists(await masterResponse.text(), masterUrl);
   }
   const fetchText = async (url: string) => {
-    const response = await fetch(url, { credentials: 'omit' });
+    const response = await fetchWithRetry(url);
     if (!response.ok) throw new Error(`HLS playlist request failed (${response.status}).`);
     return response.text();
   };
-  const loadTrack = async (url: string) =>
-    parseTrack(await fetchParts(playlistParts(await fetchText(url), url)));
+  let totalParts = 0;
+  let doneParts = 0;
+  const loadTrack = async (url: string) => {
+    const parts = playlistParts(await fetchText(url), url);
+    totalParts += parts.length;
+    return parseTrack(
+      await fetchParts(parts, () => {
+        doneParts += 1;
+        onProgress?.(doneParts / totalParts);
+      }),
+    );
+  };
 
   const [video, audio] = await Promise.all([
     loadTrack(selected.video),

@@ -8,6 +8,15 @@ import {
 // Patches fetch + XHR to forward X GraphQL responses to the isolated content script via postMessage.
 
 (() => {
+	// The content script finds HLS playlists through resource timing entries.
+	// The default buffer (250) fills within seconds on X, after which playlists of
+	// newly played videos are no longer recorded.
+	try {
+		performance.setResourceTimingBufferSize(10000);
+	} catch {
+		/* not supported */
+	}
+
 	const capturedResponses: Array<{ url: string; data: unknown }> = [];
 	const MAX_CAPTURED_RESPONSES = 30;
 	let receiverReady = false;

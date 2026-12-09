@@ -22,7 +22,23 @@ export function createDownloadButton(label = 'Download media') {
   return btn;
 }
 
+// Long HLS downloads are rebuilt in memory before the file is saved, so show
+// how far along they are instead of an indefinite spinner.
+export function setButtonProgress(btn: HTMLButtonElement, fraction: number) {
+  if (!btn.classList.contains('twx-btn--loading')) return;
+  const percent = `${Math.min(99, Math.floor(fraction * 100))}%`;
+  let label = btn.querySelector<HTMLSpanElement>('.twx-btn-progress');
+  if (!label) {
+    label = document.createElement('span');
+    label.className = 'twx-btn-progress';
+    btn.appendChild(label);
+  }
+  label.textContent = percent;
+  btn.title = `Downloading… ${percent}`;
+}
+
 export function setButtonState(btn: HTMLButtonElement, state: ButtonState) {
+  btn.title = btn.getAttribute('aria-label') ?? '';
   btn.classList.remove('twx-btn--loading', 'twx-btn--ok', 'twx-btn--error');
   if (state === 'loading') {
     btn.classList.add('twx-btn--loading');
