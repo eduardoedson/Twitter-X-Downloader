@@ -665,7 +665,13 @@ interface SelectedPlaylists {
   audio?: string;
 }
 
-function selectPlaylists(master: string, masterUrl: string): SelectedPlaylists {
+export type HlsQuality = 'best' | 'medium' | 'smallest';
+
+export function selectPlaylists(
+  master: string,
+  masterUrl: string,
+  quality: HlsQuality = 'best',
+): SelectedPlaylists {
   const lines = master.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   // A media playlist given directly (no variants) is used as the video track.
   if (lines.some((line) => line.startsWith('#EXTINF')) && !lines.some((line) => line.startsWith('#EXT-X-STREAM-INF'))) {
@@ -694,7 +700,10 @@ function selectPlaylists(master: string, masterUrl: string): SelectedPlaylists {
     }
   }
 
-  const video = videos.sort((a, b) => b.area - a.area || b.bandwidth - a.bandwidth)[0]?.url;
+  const ranked = videos.sort((a, b) => b.area - a.area || b.bandwidth - a.bandwidth);
+  const pick =
+    quality === 'best' ? 0 : quality === 'smallest' ? ranked.length - 1 : Math.floor((ranked.length - 1) / 2);
+  const video = ranked[pick]?.url;
   const audio = audios.sort((a, b) => b.bandwidth - a.bandwidth)[0]?.url;
   if (!video) throw new Error('The HLS manifest has no usable video track.');
   return { video, audio };
@@ -756,6 +765,7 @@ async function fetchParts(urls: string[], onPart: () => void): Promise<ArrayBuff
 export async function hlsToMp4(
   masterUrl: string,
   onProgress?: (fraction: number) => void,
+  quality: HlsQuality = 'best',
 ): Promise<Blob> {
   let selected: SelectedPlaylists;
   if (masterUrl.startsWith('twx-hls:')) {
@@ -767,7 +777,7 @@ export async function hlsToMp4(
     if (!masterResponse.ok) {
       throw new Error(`HLS manifest request failed (${masterResponse.status}).`);
     }
-    selected = selectPlaylists(await masterResponse.text(), masterUrl);
+    selected = selectPlaylists(await masterResponse.text(), masterUrl, quality);
   }
   const fetchText = async (url: string) => {
     const response = await fetchWithRetry(url);

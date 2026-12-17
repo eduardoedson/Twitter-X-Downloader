@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html>
   <head>
     <meta charset="utf-8" />
     <title>Twitter/X Downloader</title>
@@ -7,64 +7,96 @@
   </head>
   <body>
     <div class="container">
-      <h1>Twitter/X Downloader</h1>
-      <p class="hint">Click the green download icon in a tweet's action bar.</p>
+      <h1 data-i18n="extName">Twitter/X Downloader</h1>
+      <p class="hint" data-i18n="popupHint"></p>
 
       <form id="settings">
         <fieldset>
-          <legend>Button</legend>
+          <legend data-i18n="sectionButton"></legend>
           <label class="field">
-            <span>Show the download button on</span>
+            <span data-i18n="buttonModeLabel"></span>
             <select name="buttonMode">
-              <option value="all">All tweets</option>
-              <option value="media">Only tweets with photos or videos</option>
+              <option value="all" data-i18n="buttonModeAll"></option>
+              <option value="media" data-i18n="buttonModeMedia"></option>
             </select>
           </label>
         </fieldset>
 
         <fieldset>
-          <legend>Files</legend>
+          <legend data-i18n="sectionFiles"></legend>
+          <div class="row">
+            <label class="field">
+              <span data-i18n="photoQualityLabel"></span>
+              <select name="photoQuality">
+                <option value="orig" data-i18n="photoOrig"></option>
+                <option value="4096x4096" data-i18n="photo4096"></option>
+                <option value="large" data-i18n="photoLarge"></option>
+                <option value="medium" data-i18n="photoMedium"></option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="videoQualityLabel"></span>
+              <select name="videoQuality">
+                <option value="best" data-i18n="videoBest"></option>
+                <option value="medium" data-i18n="videoMedium"></option>
+                <option value="smallest" data-i18n="videoSmallest"></option>
+              </select>
+            </label>
+          </div>
           <label class="field">
-            <span>Photo quality</span>
-            <select name="photoQuality">
-              <option value="orig">Original</option>
-              <option value="4096x4096">4096 px</option>
-              <option value="large">Large (2048 px)</option>
-              <option value="medium">Medium (1200 px)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>File name</span>
+            <span data-i18n="filenameLabel"></span>
             <input name="filenameTemplate" type="text" spellcheck="false" placeholder="{username}-{tweetId}" />
-            <small>Tokens: {username} {tweetId} {n} {type} {date}. {n} is added automatically when a tweet has several files.</small>
+            <small id="filename-preview" class="preview"></small>
+            <small data-i18n="filenameHelp"></small>
           </label>
           <label class="field">
-            <span>Subfolder in Downloads</span>
-            <input name="subfolder" type="text" spellcheck="false" placeholder="e.g. TwitterX" />
+            <span data-i18n="subfolderLabel"></span>
+            <input name="subfolder" type="text" spellcheck="false" data-i18n-placeholder="subfolderPlaceholder" />
           </label>
           <label class="check">
             <input name="saveAs" type="checkbox" />
-            <span>Ask where to save each file</span>
+            <span data-i18n="saveAsLabel"></span>
           </label>
-          <small>Videos rebuilt from HLS streams are saved by the page, so they ignore the subfolder and this option.</small>
         </fieldset>
 
         <fieldset>
-          <legend>Other</legend>
+          <legend data-i18n="sectionHistory"></legend>
+          <label class="check">
+            <input name="rememberDownloads" type="checkbox" />
+            <span data-i18n="rememberLabel"></span>
+          </label>
+          <div class="inline">
+            <small id="history-count"></small>
+            <button type="button" id="clear-history" class="secondary" data-i18n="clearHistory"></button>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="sectionShortcut"></legend>
+          <div class="inline">
+            <kbd id="shortcut"></kbd>
+            <button type="button" id="change-shortcut" class="secondary" data-i18n="shortcutChange"></button>
+          </div>
+          <small data-i18n="shortcutHelp"></small>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="sectionOther"></legend>
           <label class="check">
             <input name="showErrorAlerts" type="checkbox" />
-            <span>Show a message when a download fails</span>
+            <span data-i18n="alertsLabel"></span>
           </label>
           <label class="check">
             <input name="debugLogging" type="checkbox" />
-            <span>Debug logs in the page console</span>
+            <span data-i18n="debugLabel"></span>
           </label>
         </fieldset>
       </form>
 
       <div class="footer">
-        <button type="button" id="reset">Restore defaults</button>
+        <button type="button" id="reset" class="secondary" data-i18n="resetDefaults"></button>
         <span id="status" role="status"></span>
+        <span id="version" class="version"></span>
       </div>
     </div>
     <script type="module" src="./popup.ts"></script>

@@ -18,7 +18,13 @@ export interface TweetMedia {
   tweetId: string;
   username: string;
   media: MediaItem[];
+  /** Publication time as given by the API (parsable by Date). */
+  createdAt?: string;
+  /** Tweet text, without the trailing media link. */
+  text?: string;
 }
+
+export type VideoQualityPreference = 'best' | 'medium' | 'smallest';
 
 interface RawMedia {
   type?: string;
@@ -31,12 +37,15 @@ interface RawMedia {
 
 interface RawTweetLegacy {
   id_str?: string;
+  created_at?: string;
+  full_text?: string;
   extended_entities?: { media?: RawMedia[] };
 }
 
 interface RawTweetResult {
   rest_id?: string;
   legacy?: RawTweetLegacy;
+  note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
   core?: {
     user_results?: { result?: RawUserResult };
     user_result?: { result?: RawUserResult };
@@ -75,7 +84,13 @@ function walk(node: unknown, out: Map<string, TweetMedia>, seen: WeakSet<object>
       .map(parseMediaItem)
       .filter((m): m is MediaItem => m !== null);
     if (media.length && !out.has(tweetId)) {
-      out.set(tweetId, { tweetId, username, media });
+      out.set(tweetId, {
+        tweetId,
+        username,
+        media,
+        createdAt: legacy.created_at,
+        text: cleanText(candidate.note_tweet?.note_tweet_results?.result?.text ?? legacy.full_text),
+      });
     }
   }
 
@@ -90,6 +105,8 @@ function walk(node: unknown, out: Map<string, TweetMedia>, seen: WeakSet<object>
 
 interface RawSyndicationTweet {
   id_str?: string;
+  created_at?: string;
+  text?: string;
   user?: { screen_name?: string };
   mediaDetails?: RawMedia[];
   quoted_tweet?: RawSyndicationTweet;
@@ -105,7 +122,13 @@ export function tweetFromSyndication(raw: unknown): TweetMedia | null {
     .map(parseMediaItem)
     .filter((m): m is MediaItem => m !== null);
   if (media.length) {
-    return { tweetId: tweet.id_str, username: tweet.user?.screen_name ?? '', media };
+    return {
+      tweetId: tweet.id_str,
+      username: tweet.user?.screen_name ?? '',
+      media,
+      createdAt: tweet.created_at,
+      text: cleanText(tweet.text),
+    };
   }
   return tweet.quoted_tweet ? tweetFromSyndication(tweet.quoted_tweet) : null;
 }
@@ -120,32 +143,64 @@ function toOriginalPhotoUrl(rawUrl: string): string {
   }
 }
 
+function cleanText(text: string | undefined): string | undefined {
+  const cleaned = text?.replace(/\s*https:\/\/t\.co\/\w+\s*$/, '').trim();
+  return cleaned || undefined;
+}
+
+function isoDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export const FILENAME_TOKENS = ['username', 'tweetId', 'n', 'type', 'date', 'tweetDate', 'text'] as const;
+
 export function filenameForTweet(
-  username: string,
-  tweetId: string,
+  tweet: Pick<TweetMedia, 'username' | 'tweetId' | 'createdAt' | 'text'>,
   item: MediaItem,
   index: number,
   total: number,
   template = '{username}-{tweetId}',
+  now = new Date(),
 ): string {
   // Multi-media tweets always need a distinct name per file.
   const pattern = total > 1 && !template.includes('{n}') ? `${template}-{n}` : template;
-  const now = new Date();
-  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const published = tweet.createdAt ? new Date(tweet.createdAt) : null;
   const values: Record<string, string> = {
-    username: username || 'x',
-    tweetId,
+    username: tweet.username || 'x',
+    tweetId: tweet.tweetId,
     n: String(index + 1),
     type: item.type,
-    date,
+    date: isoDate(now),
+    tweetDate: published && !Number.isNaN(published.getTime()) ? isoDate(published) : isoDate(now),
+    text: (tweet.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60).trim(),
   };
   const base =
     pattern
-      .replace(/\{(username|tweetId|n|type|date)\}/g, (_, key: string) => values[key])
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .trim() || `${values.username}-${tweetId}`;
+      .replace(/\{(\w+)\}/g, (token, key: string) => values[key] ?? token)
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+      .replace(/[. ]+$/, '')
+      .trim() || `${values.username}-${tweet.tweetId}`;
   const ext = item.type === 'photo' ? extensionFromUrl(item.bestUrl, 'jpg') : 'mp4';
   return `${base}.${ext}`;
+}
+
+/** Picks the progressive MP4 matching the quality preference, if the API listed several. */
+export function pickVideoVariant(item: MediaItem, quality: VideoQualityPreference): MediaItem {
+  if (item.type === 'photo' || !item.variants?.length) return item;
+  const mp4s = item.variants
+    .filter((variant) => variant.contentType === 'video/mp4' && isCompleteMp4(variant.url))
+    .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+  if (mp4s.length === 0) return item;
+  const index = quality === 'best' ? 0 : quality === 'smallest' ? mp4s.length - 1 : Math.floor((mp4s.length - 1) / 2);
+  return { ...item, bestUrl: mp4s[index].url };
+}
+
+function isCompleteMp4(url: string): boolean {
+  return (
+    !/(?:^|\/)(?:init|initialization)\.mp4(?:\?|$)/i.test(url) &&
+    !/\/aud\//.test(url) &&
+    !/\/(?:aud|vid)\/[^/]+\/0\/0\//.test(url)
+  );
 }
 
 function parseMediaItem(m: RawMedia | undefined): MediaItem | null {
@@ -167,13 +222,7 @@ function parseMediaItem(m: RawMedia | undefined): MediaItem | null {
         url: v.url,
       }));
 
-    const mp4s = variants.filter(
-      (v) =>
-        v.contentType === 'video/mp4' &&
-        !/(?:^|\/)(?:init|initialization)\.mp4(?:\?|$)/i.test(v.url) &&
-        !/\/aud\//.test(v.url) &&
-        !/\/(?:aud|vid)\/[^/]+\/0\/0\//.test(v.url),
-    );
+    const mp4s = variants.filter((v) => v.contentType === 'video/mp4' && isCompleteMp4(v.url));
     const hls = variants.find((v) =>
       /(?:application\/x-mpegurl|application\/vnd\.apple\.mpegurl)/i.test(v.contentType),
     );

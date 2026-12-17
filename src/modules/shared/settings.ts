@@ -1,12 +1,17 @@
 export type ButtonMode = 'all' | 'media';
 export type PhotoQuality = 'orig' | '4096x4096' | 'large' | 'medium';
+export type VideoQuality = 'best' | 'medium' | 'smallest';
 
 export interface Settings {
   /** Which tweets get a download button. */
   buttonMode: ButtonMode;
   /** Size requested from pbs.twimg.com for photos. */
   photoQuality: PhotoQuality;
-  /** Tokens: {username} {tweetId} {n} {type} {date}. */
+  /** Which rendition of a video to download. */
+  videoQuality: VideoQuality;
+  /** Keep the IDs of downloaded tweets and mark their buttons. */
+  rememberDownloads: boolean;
+  /** Tokens: {username} {tweetId} {n} {type} {date} {tweetDate} {text}. */
   filenameTemplate: string;
   /** Folder inside the browser's download folder. Empty = download folder itself. */
   subfolder: string;
@@ -21,6 +26,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   buttonMode: 'all',
   photoQuality: 'orig',
+  videoQuality: 'best',
+  rememberDownloads: true,
   filenameTemplate: '{username}-{tweetId}',
   subfolder: '',
   saveAs: false,

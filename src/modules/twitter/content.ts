@@ -1,30 +1,78 @@
-import { downloadMany } from '../shared/download';
+import { BoundedMap } from '../shared/bounded-map';
+import { downloadMany, type DownloadResult } from '../shared/download';
+import { downloadHlsInExtension, OffscreenUnsupportedError } from '../shared/hls-client';
+import { isDownloaded, markDownloaded, watchHistory } from '../shared/history';
+import { t } from '../shared/i18n';
 import { getSettings, watchSettings, type Settings } from '../shared/settings';
-import { createDownloadButton, setButtonProgress, setButtonState } from '../shared/ui';
-import { hlsToMp4, saveBlob } from './hls';
 import {
+  createDownloadButton,
+  setButtonProgress,
+  setButtonState,
+  showMenu,
+  showToast,
+  type MenuEntry,
+  type ToastKind,
+} from '../shared/ui';
+import {
+  TWX_COMMAND_DOWNLOAD,
+  TWX_CONTEXT_DOWNLOAD,
   TWX_GRAPHQL_MESSAGE_SOURCE,
   TWX_GRAPHQL_MESSAGE_TYPE,
   TWX_GRAPHQL_REPLAY_TYPE,
   TWX_SYNDICATION_MESSAGE_TYPE,
 } from './constants';
 import {
+  articleHasMedia,
+  CELL_SELECTOR,
+  findActionBar,
+  findPermalinkActionBar,
+  findStructuralActionBar,
+  findTweetScope,
+  focusedOrVisibleTweet,
+  mediaIdFromUrl,
+  mediaTweetId,
+  queryWithin,
+  statusIdFromLink,
+  TWEET_SELECTOR,
+  tweetBoundary,
+  tweetIdFromActionBar,
+  tweetIdFromArticle,
+  tweetIdNear,
+} from './detect';
+import {
+  entryMatchesRendered,
+  itemMediaId,
+  mediaFromDom,
+  mediaFromNearbyPhotos,
+  renderedMediaIds,
+} from './dom-media';
+import { hlsToMp4, saveBlob } from './hls';
+import {
   extractTweets,
   filenameForTweet,
+  pickVideoVariant,
   tweetFromSyndication,
   type MediaItem,
   type TweetMedia,
 } from './parser';
 
-const tweetMediaCache = new Map<string, TweetMedia>();
+// Both caches are bounded: a tab left open while scrolling the timeline would
+// otherwise keep every tweet it ever saw.
+const tweetMediaCache = new BoundedMap<string, TweetMedia>(400);
 // Reposts and quoted tweets can expose a different tweet ID in the DOM than the
 // one in the API payload. Media IDs taken from thumbnails match in both places.
-const mediaIdCache = new Map<string, TweetMedia>();
+const mediaIdCache = new BoundedMap<string, TweetMedia>(800);
 const cacheListeners = new Set<() => void>();
-const TWEET_SELECTOR = 'article[data-testid="tweet"], [role="article"]';
+const VIEWER_ROUTE = /\/status\/(\d+)\/(photo|video)\/(\d+)/;
+const DIALOG_SELECTOR = '[aria-modal="true"]';
 
 let twitterModuleStarted = false;
 let scanTimer: number | undefined;
+let lastContextTarget: Element | null = null;
+
+// ---------------------------------------------------------------------------
+// Media sources
+// ---------------------------------------------------------------------------
 
 function bindGraphqlListener() {
   globalThis.addEventListener('message', (event) => {
@@ -38,153 +86,16 @@ function bindGraphqlListener() {
   });
 
   // Ask the MAIN-world interceptor to resend requests that completed before this
-  // document_idle content script was able to attach its listener.
-  window.postMessage(
-    { source: TWX_GRAPHQL_MESSAGE_SOURCE, type: TWX_GRAPHQL_REPLAY_TYPE },
-    '*',
-  );
-}
-
-function tweetIdFromArticle(article: HTMLElement): string | null {
-  const links = article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
-  for (const link of Array.from(links)) {
-    const m = link.getAttribute('href')?.match(/\/status\/(\d+)/);
-    if (m) return m[1];
-  }
-  return null;
-}
-
-function articleHasMedia(article: HTMLElement): boolean {
-  return !!article.querySelector(
-    'video, [data-testid="videoComponent"], [data-testid="videoPlayer"], ' +
-      '[data-testid="tweetPhoto"], a[href*="/photo/"]',
-  );
-}
-
-function findActionBar(article: HTMLElement): HTMLElement | null {
-  const groups = article.querySelectorAll<HTMLElement>('[role="group"]');
-
-  // The current X UI no longer exposes stable data-testid values on every
-  // action. The reply link remains a reliable structural marker of the bar.
-  for (const group of Array.from(groups)) {
-    if (group.closest(TWEET_SELECTOR) !== article) continue;
-    if (group.querySelector('a[href*="/compose/post?in_reply_to="]')) return group;
-  }
-
-  // Compatibility with older variants of the X interface.
-  for (const group of Array.from(groups)) {
-    if (group.closest(TWEET_SELECTOR) !== article) continue;
-    if (
-      group.querySelector(
-        '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], ' +
-          '[data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], ' +
-          '[data-testid="removeBookmark"], [data-testid="share"]',
-      )
-    ) {
-      return group;
-    }
-  }
-
-  return null;
-}
-
-function sharedScope(first: HTMLElement, second: HTMLElement): HTMLElement | undefined {
-  let current: HTMLElement | null = first;
-  while (current && current !== document.body) {
-    if (current.contains(second)) return current;
-    current = current.parentElement;
-  }
-  return undefined;
-}
-
-function findPermalinkActionBar(tweetId: string): {
-  actionBar: HTMLElement;
-  scope?: HTMLElement;
-} | null {
-  const mediaNodes = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      `a[href*="/status/${tweetId}/photo/"] img, video, ` +
-        '[data-testid="videoComponent"], [data-testid="videoPlayer"]',
-    ),
-  ).filter((node) => {
-    const rect = node.getBoundingClientRect();
-    return rect.width >= 180 && rect.height >= 180;
-  });
-  const mediaNode = mediaNodes.sort((a, b) => {
-    const areaA = a.getBoundingClientRect().width * a.getBoundingClientRect().height;
-    const areaB = b.getBoundingClientRect().width * b.getBoundingClientRect().height;
-    return areaB - areaA;
-  })[0];
-  if (!mediaNode) return null;
-
-  const mediaRect = mediaNode.getBoundingClientRect();
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>('[role="group"]'))
-    .filter((group) => !group.querySelector('.twx-btn-wrap'))
-    .map((group) => {
-      const rect = group.getBoundingClientRect();
-      const controls = group.querySelectorAll('button, a, [role="button"]').length;
-      const horizontalOverlap = Math.min(rect.right, mediaRect.right) - Math.max(rect.left, mediaRect.left);
-      return {
-        group,
-        controls,
-        horizontalOverlap,
-        distance: Math.abs(rect.top - mediaRect.bottom),
-        rect,
-      };
-    })
-    .filter(
-      ({ controls, horizontalOverlap, rect }) =>
-        controls >= 4 &&
-        horizontalOverlap > Math.min(120, mediaRect.width / 2) &&
-        rect.height > 0 &&
-        rect.height <= 140 &&
-        rect.top >= mediaRect.top,
-    )
-    .sort((a, b) => a.distance - b.distance);
-
-  const actionBar = candidates[0]?.group;
-  if (!actionBar) return null;
-  return { actionBar, scope: sharedScope(mediaNode, actionBar) };
-}
-
-function mediaIdFromUrl(url: string | undefined): string | null {
-  if (!url) return null;
-  return (
-    url.match(
-      /\/(?:ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|media)\/([^/?.]+)/,
-    )?.[1] ?? null
-  );
+  // content script was able to attach its listener.
+  window.postMessage({ source: TWX_GRAPHQL_MESSAGE_SOURCE, type: TWX_GRAPHQL_REPLAY_TYPE }, '*');
 }
 
 function cacheTweetMedia(entry: TweetMedia): void {
   tweetMediaCache.set(entry.tweetId, entry);
   for (const item of entry.media) {
-    const mediaId = mediaIdFromUrl(item.posterUrl ?? item.bestUrl);
+    const mediaId = itemMediaId(item);
     if (mediaId) mediaIdCache.set(mediaId, entry);
   }
-}
-
-// Media IDs of the thumbnails/players rendered in the clicked tweet, in DOM
-// order. This is what the user actually sees, so it is the ground truth used
-// to pick and validate the media to download.
-function renderedMediaIds(scope: HTMLElement | undefined): string[] {
-  if (!scope) return [];
-  const urls = [
-    ...Array.from(scope.querySelectorAll<HTMLVideoElement>('video')).map((video) => video.poster),
-    ...Array.from(scope.querySelectorAll<HTMLImageElement>('img[src*="pbs.twimg.com/"]')).map(
-      (image) => image.currentSrc || image.src,
-    ),
-  ];
-  const ids = urls.map(mediaIdFromUrl).filter((id): id is string => id !== null);
-  return ids.filter((id, index) => ids.indexOf(id) === index);
-}
-
-function entryMatchesRendered(entry: TweetMedia, renderedIds: string[]): boolean {
-  if (renderedIds.length === 0) return true;
-  return entry.media.some((item) => {
-    const id = mediaIdFromUrl(item.posterUrl ?? item.bestUrl);
-    return id !== null && renderedIds.includes(id);
-  });
 }
 
 function cachedMediaFor(tweetIds: string[], scope?: HTMLElement): TweetMedia | null {
@@ -205,59 +116,43 @@ function cachedMediaFor(tweetIds: string[], scope?: HTMLElement): TweetMedia | n
 function fetchSyndicationTweet(tweetId: string): Promise<TweetMedia | null> {
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => resolve(null), 4000);
-    chrome.runtime.sendMessage(
-      { type: TWX_SYNDICATION_MESSAGE_TYPE, tweetId },
-      (resp: { ok?: boolean; data?: unknown; error?: string } | undefined) => {
-        window.clearTimeout(timer);
-        void chrome.runtime.lastError;
-        if (!resp?.ok) debugLog('syndication failed', tweetId, resp?.error);
-        resolve(resp?.ok ? tweetFromSyndication(resp.data) : null);
-      },
-    );
+    try {
+      chrome.runtime.sendMessage(
+        { type: TWX_SYNDICATION_MESSAGE_TYPE, tweetId },
+        (resp: { ok?: boolean; data?: unknown; error?: string } | undefined) => {
+          window.clearTimeout(timer);
+          void chrome.runtime.lastError;
+          if (!resp?.ok) debugLog('syndication failed', tweetId, resp?.error);
+          resolve(resp?.ok ? tweetFromSyndication(resp.data) : null);
+        },
+      );
+    } catch (error) {
+      window.clearTimeout(timer);
+      debugLog('syndication unavailable', error);
+      resolve(null);
+    }
   });
 }
 
-async function fetchSyndicationMedia(
-  tweetIds: string[],
-  scope: HTMLElement | undefined,
-): Promise<TweetMedia | null> {
+// All candidate IDs are requested at once; the first one (in priority order)
+// whose media matches the card wins. The wait is the slowest request, not the
+// sum of all of them.
+async function fetchSyndicationMedia(tweetIds: string[], scope: HTMLElement | undefined): Promise<TweetMedia | null> {
   const renderedIds = renderedMediaIds(scope);
-  for (const id of tweetIds) {
-    const entry = await fetchSyndicationTweet(id);
+  const requests = tweetIds.map((id) => fetchSyndicationTweet(id));
+  for (const [index, request] of requests.entries()) {
+    const entry = await request;
     if (!entry) continue;
     cacheTweetMedia(entry);
     if (entryMatchesRendered(entry, renderedIds)) return entry;
-    debugLog('syndication media does not match the card', id, entry, renderedIds);
+    debugLog('syndication media does not match the card', tweetIds[index], entry, renderedIds);
   }
   return null;
 }
 
-function debugLog(...args: unknown[]): void {
-  if (getSettings().debugLogging) console.info('[TWX]', ...args);
-}
-
-function notify(message: string): void {
-  if (getSettings().showErrorAlerts) alert(`Twitter/X Downloader\n\n${message}`);
-}
-
-function withPhotoQuality(item: MediaItem): MediaItem {
-  if (item.type !== 'photo') return item;
-  try {
-    const url = new URL(item.bestUrl);
-    if (url.hostname !== 'pbs.twimg.com') return item;
-    url.searchParams.set('name', getSettings().photoQuality);
-    return { ...item, bestUrl: url.toString() };
-  } catch {
-    return item;
-  }
-}
-
 // Resolves as soon as a GraphQL response provides the media, instead of
 // polling, and gives up after timeoutMs.
-function waitForCachedMedia(
-  lookup: () => TweetMedia | null,
-  timeoutMs: number,
-): Promise<TweetMedia | null> {
+function waitForCachedMedia(lookup: () => TweetMedia | null, timeoutMs: number): Promise<TweetMedia | null> {
   const found = lookup();
   if (found || timeoutMs <= 0) return Promise.resolve(found);
   return new Promise((resolve) => {
@@ -276,224 +171,302 @@ function waitForCachedMedia(
   });
 }
 
-// The timeline cell (or tweet article) that owns an element. Anything above it
-// also contains other tweets, so media lookups must never leave this boundary.
-function tweetBoundary(element: HTMLElement): HTMLElement | null {
-  return (
-    element.closest<HTMLElement>('[data-testid="cellInnerDiv"]') ??
-    element.closest<HTMLElement>(TWEET_SELECTOR)
+interface ResolveTarget {
+  tweetId: string;
+  scope?: HTMLElement;
+  /** Re-reads the live container; React may have replaced it since. */
+  refreshScope?: () => HTMLElement | undefined;
+  /** Action bar of the tweet, for the photo-proximity fallback. */
+  actionBar?: HTMLElement;
+}
+
+async function resolveTweetMedia(target: ResolveTarget): Promise<TweetMedia | null> {
+  const quality = getSettings().videoQuality;
+  const liveScope = target.refreshScope?.() ?? target.scope;
+  // The action bar's own tweet ID comes first: the media link in the scope may
+  // point to a quoted tweet even when the outer tweet has its own video.
+  const scopedTweetId = mediaTweetId(liveScope);
+  const domData = mediaFromDom(liveScope, scopedTweetId ?? target.tweetId, quality);
+  const pageTweetId = location.pathname.match(/\/status\/(\d+)/)?.[1];
+  const candidateIds = [target.tweetId, scopedTweetId, pageTweetId].filter(
+    (id, index, all): id is string => !!id && all.indexOf(id) === index,
   );
-}
+  const lookup = () => cachedMediaFor(candidateIds, liveScope);
+  // The API response carries progressive MP4 URLs, which download directly
+  // and much faster than rebuilding HLS. Wait for it only briefly when the
+  // DOM already offers a usable source.
+  const domNeedsApi = !domData || domData.media.some((item) => item.type !== 'photo');
+  debugLog('resolve', { ...target, scopedTweetId, pageTweetId, renderedMediaIds: renderedMediaIds(liveScope), domData });
 
-function findTweetScope(actionBar: HTMLElement, tweetId: string): HTMLElement | undefined {
-  const boundary = tweetBoundary(actionBar);
-  let fallback: HTMLElement | undefined;
-  let current: HTMLElement | null = actionBar;
-  while (current && current !== document.body) {
-    const hasStatusLink = !!current.querySelector(`a[href*="/status/${tweetId}"]`);
-    const hasMedia = !!current.querySelector(
-      'a[href*="/status/"][href*="/photo/"], video, [data-testid="tweetPhoto"], ' +
-        '[data-testid="videoComponent"], [data-testid="videoPlayer"]',
-    );
-
-    if (hasStatusLink) fallback ??= current;
-
-    // In a repost, the action bar can reference the timeline item while the
-    // media URL references the original tweet. The nearest ancestor containing
-    // both the action bar and rendered media is therefore the reliable scope.
-    if (hasMedia && (hasStatusLink || current.matches(TWEET_SELECTOR))) {
-      return current;
-    }
-    // A tweet without media must not climb into the timeline container, where
-    // the first rendered video would belong to a different tweet.
-    if (current === boundary) break;
-    current = current.parentElement;
+  let source = 'api-cache';
+  let data = lookup();
+  if (!data && domNeedsApi) {
+    // Syndication is keyed by the tweet ID, so it is preferred over reading the
+    // rendered player, which has to guess which playlist belongs to which video.
+    source = 'syndication';
+    data = await fetchSyndicationMedia(candidateIds, liveScope);
   }
-  return fallback ?? actionBar.closest<HTMLElement>(TWEET_SELECTOR) ?? boundary ?? undefined;
-}
-
-function mediaTweetId(scope: HTMLElement | undefined): string | null {
-  if (!scope) return null;
-  const mediaLink = scope.querySelector<HTMLAnchorElement>(
-    'a[href*="/status/"][href*="/photo/"], a[href*="/status/"][href*="/video/"]',
-  );
-  return mediaLink?.getAttribute('href')?.match(/\/status\/(\d+)\/(?:photo|video)\//)?.[1] ?? null;
-}
-
-function imageCandidates(image: HTMLImageElement): string[] {
-  const candidates = [image.currentSrc, image.src, image.getAttribute('src') ?? ''];
-  const srcset = image.getAttribute('srcset');
-
-  if (srcset) {
-    for (const entry of srcset.split(',')) {
-      candidates.push(entry.trim().split(/\s+/)[0] ?? '');
-    }
+  if (!data && domNeedsApi) {
+    source = 'api-wait';
+    data = await waitForCachedMedia(lookup, domData ? 1200 : 3000);
   }
-
-  return candidates.filter((url, index, all) => url && all.indexOf(url) === index);
+  if (!data) {
+    source = 'dom';
+    data = domData;
+  }
+  if (!data) {
+    // The first click can cause X's player to request its HLS playlists, which
+    // did not exist yet at the first DOM read: look at the live player again.
+    source = 'dom-retry';
+    const refreshed = target.refreshScope?.() ?? liveScope;
+    data =
+      mediaFromDom(refreshed, scopedTweetId ?? target.tweetId, quality) ??
+      (target.actionBar ? mediaFromNearbyPhotos(target.actionBar) : null);
+  }
+  if (data?.media.length) debugLog('resolved', source, data);
+  return data?.media.length ? data : null;
 }
 
-function originalPhotoUrl(rawUrl: string): string | null {
+// ---------------------------------------------------------------------------
+// Downloading
+// ---------------------------------------------------------------------------
+
+interface Pick {
+  item: MediaItem;
+  /** Position within the tweet, used for {n} in the file name. */
+  index: number;
+}
+
+function debugLog(...args: unknown[]): void {
+  if (getSettings().debugLogging) console.info('[TWX]', ...args);
+}
+
+function notify(message: string, kind: ToastKind = 'error'): void {
+  if (kind === 'error' && !getSettings().showErrorAlerts) return;
+  showToast(message, kind);
+}
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return /context invalidated/i.test(message) ? t('errorReload') : t('errorFailed', message);
+}
+
+function isHls(item: MediaItem): boolean {
+  return item.bestUrl.includes('.m3u8') || item.bestUrl.startsWith('twx-hls:');
+}
+
+function withQuality(item: MediaItem): MediaItem {
+  const settings = getSettings();
+  if (item.type !== 'photo') return pickVideoVariant(item, settings.videoQuality);
   try {
-    const url = new URL(rawUrl, location.href);
-    if (url.hostname !== 'pbs.twimg.com' || !url.pathname.startsWith('/media/')) return null;
-    url.searchParams.set('name', 'orig');
+    const url = new URL(item.bestUrl);
+    if (url.hostname !== 'pbs.twimg.com') return item;
+    url.searchParams.set('name', settings.photoQuality);
+    return { ...item, bestUrl: url.toString() };
+  } catch {
+    return item;
+  }
+}
+
+async function downloadHls(url: string, filename: string, onProgress: (fraction: number) => void): Promise<void> {
+  const quality = getSettings().videoQuality;
+  try {
+    await downloadHlsInExtension(url, filename, quality, onProgress);
+  } catch (error) {
+    if (!(error instanceof OffscreenUnsupportedError)) throw error;
+    // Browsers without offscreen documents: rebuild and save from the page.
+    debugLog('offscreen unavailable, rebuilding in the page', error.message);
+    saveBlob(await hlsToMp4(url, onProgress, quality), filename);
+  }
+}
+
+/** Downloads the picked items. Returns true when every file was saved. */
+async function downloadPicks(
+  data: TweetMedia,
+  picks: Pick[],
+  onProgress?: (fraction: number) => void,
+  /** Tweet the user clicked, when it differs from the media's own tweet (repost, quote). */
+  sourceTweetId?: string,
+): Promise<boolean> {
+  const settings = getSettings();
+  const total = data.media.length;
+  const prepared = picks.map(({ item, index }) => {
+    const ready = withQuality(item);
+    return { item: ready, filename: filenameForTweet(data, ready, index, total, settings.filenameTemplate) };
+  });
+
+  const results: DownloadResult[] = await downloadMany(
+    prepared.filter(({ item }) => !isHls(item)).map(({ item, filename }) => ({ url: item.bestUrl, filename })),
+  );
+  for (const { item, filename } of prepared.filter(({ item: candidate }) => isHls(candidate))) {
+    try {
+      debugLog('rebuilding HLS', item.bestUrl);
+      await downloadHls(item.bestUrl, filename, (fraction) => onProgress?.(fraction));
+      results.push({ ok: true, filename });
+    } catch (error) {
+      results.push({ ok: false, filename, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const failures = results.filter((result) => !result.ok);
+  if (failures.length < results.length && settings.rememberDownloads) {
+    const ids = sourceTweetId && sourceTweetId !== data.tweetId ? [data.tweetId, sourceTweetId] : [data.tweetId];
+    void markDownloaded(ids).catch((error) => debugLog('history not saved', error));
+  }
+  if (failures.length === 0) return true;
+  const lines = failures.map((failure) => `• ${failure.filename}: ${failure.error ?? '?'}`);
+  notify(`${t('errorSomeFailed', [String(failures.length), String(results.length)])}\n${lines.join('\n')}`);
+  return false;
+}
+
+function allPicks(data: TweetMedia): Pick[] {
+  return data.media.map((item, index) => ({ item, index }));
+}
+
+function thumbnailUrl(item: MediaItem): string | undefined {
+  const raw = item.type === 'photo' ? item.bestUrl : item.posterUrl;
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    url.searchParams.set('name', 'thumb');
     return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function coverPick(item: MediaItem, index: number): Pick | null {
+  if (!item.posterUrl) return null;
+  try {
+    const url = new URL(item.posterUrl);
+    url.searchParams.set('name', 'orig');
+    return { item: { type: 'photo', bestUrl: url.toString() }, index };
   } catch {
     return null;
   }
 }
 
-function appendPhotos(
-  images: Iterable<HTMLImageElement>,
-  media: MediaItem[],
-  seen: Set<string>,
-): void {
-  for (const image of images) {
-    const bestUrl = imageCandidates(image)
-      .map(originalPhotoUrl)
-      .find((url): url is string => url !== null);
-    if (!bestUrl || seen.has(bestUrl)) continue;
-    seen.add(bestUrl);
-    media.push({ type: 'photo', bestUrl });
-  }
+function itemLabel(item: MediaItem, index: number): string {
+  const n = String(index + 1);
+  if (item.type === 'photo') return t('menuPhoto', n);
+  if (item.type === 'gif') return t('menuGif', n);
+  return t('menuVideo', n);
 }
 
-function mediaFromNearbyPhotos(actionBar: HTMLElement): TweetMedia | null {
-  const actionRect = actionBar.getBoundingClientRect();
-  const actionCenterY = actionRect.top + actionRect.height / 2;
-  // Stay inside the tweet's own cell: the nearest photo in the whole document
-  // can belong to the tweet above or below.
-  const container: ParentNode = tweetBoundary(actionBar) ?? document;
-  const links = Array.from(
-    container.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"][href*="/photo/"]'),
-  );
+/** Entries of the "choose what to download" menu. */
+function menuEntries(data: TweetMedia, run: (picks: Pick[]) => void): MenuEntry[] {
+  const entries: MenuEntry[] = [];
+  if (data.media.length > 1) {
+    entries.push({ label: t('menuAll', String(data.media.length)), onSelect: () => run(allPicks(data)) });
+  }
+  data.media.forEach((item, index) => {
+    entries.push({ label: itemLabel(item, index), thumbnailUrl: thumbnailUrl(item), onSelect: () => run([{ item, index }]) });
+  });
+  data.media.forEach((item, index) => {
+    const cover = item.type === 'photo' ? null : coverPick(item, index);
+    if (cover) {
+      entries.push({
+        label: t('menuCover', String(index + 1)),
+        thumbnailUrl: thumbnailUrl(item),
+        onSelect: () => run([cover]),
+      });
+    }
+  });
+  return entries;
+}
 
-  const nearest = links
-    .map((link) => {
-      const rect = link.getBoundingClientRect();
-      const centerY = rect.top + rect.height / 2;
-      return { link, distance: Math.abs(actionCenterY - centerY) };
+/** Runs a download task with the button showing its progress and outcome. */
+function runWithButton(btn: HTMLButtonElement, task: () => Promise<boolean | 'idle'>): void {
+  setButtonState(btn, 'loading');
+  task()
+    .then((outcome) => {
+      if (outcome === 'idle') restoreIdleState(btn);
+      else setButtonState(btn, outcome ? 'ok' : 'error');
     })
-    .filter(({ link }) => link.querySelector('img'))
-    .sort((a, b) => a.distance - b.distance)[0]?.link;
-
-  const match = nearest?.getAttribute('href')?.match(/^\/([^/]+)\/status\/(\d+)\/photo\//);
-  if (!match) return null;
-
-  const [, username, tweetId] = match;
-  const escapedId = CSS.escape(tweetId);
-  const matchingImages = Array.from(
-    container.querySelectorAll<HTMLImageElement>(
-      `a[href*="/status/${escapedId}/photo/"] img`,
-    ),
-  );
-  const media: MediaItem[] = [];
-  appendPhotos(matchingImages, media, new Set());
-  return media.length ? { tweetId, username, media } : null;
+    .catch((error: unknown) => {
+      console.error('[TWX] download failed', error);
+      setButtonState(btn, 'error');
+      notify(errorMessage(error));
+    });
 }
 
-function mediaFromDom(scope: HTMLElement | undefined, tweetId: string): TweetMedia | null {
-  if (!scope) return null;
+/** Runs a download that has no button of its own (shortcut, context menu). */
+function runWithToast(task: () => Promise<boolean | 'idle'>): void {
+  showToast(t('toastStarted'), 'info', 2000);
+  task()
+    .then((outcome) => {
+      if (outcome === true) showToast(t('toastDone'), 'success');
+    })
+    .catch((error: unknown) => {
+      console.error('[TWX] download failed', error);
+      notify(errorMessage(error));
+    });
+}
 
-  const media: MediaItem[] = [];
-  const seen = new Set<string>();
+function restoreIdleState(btn: HTMLButtonElement): void {
+  const tweetId = btn.closest<HTMLElement>('.twx-btn-wrap')?.dataset.twxTweetId;
+  if (tweetId && getSettings().rememberDownloads && isDownloaded(tweetId)) markButtonDownloaded(btn);
+  else setButtonState(btn, 'idle');
+}
 
-  const resourceUrls = performance
-    .getEntriesByType('resource')
-    .map((entry) => entry.name)
-    .filter((url) => url.startsWith('https://video.twimg.com/'));
+function markButtonDownloaded(btn: HTMLButtonElement): void {
+  setButtonState(btn, 'ok');
+  btn.title = t('buttonAlreadyDownloaded');
+}
 
-  // Resource timing entries cover every video on the page. Without a media ID
-  // to match against, only trust them when a single player exists.
-  const singleVideoOnPage = document.querySelectorAll('video').length <= 1;
-
-  const directHlsSource = (urls: string[]) => {
-    const video = urls
-      .map((url) => {
-        const dimensions = url.match(/\/pl\/avc1\/(\d+)x(\d+)\/[^/]+\.m3u8(?:\?|$)/);
-        return dimensions
-          ? { url, area: Number(dimensions[1]) * Number(dimensions[2]) }
-          : null;
-      })
-      .filter((item): item is { url: string; area: number } => item !== null)
-      .sort((a, b) => b.area - a.area)[0]?.url;
-    const audio = urls
-      .map((url) => {
-        const bitrate = url.match(/\/pl\/mp4a\/(\d+)\/[^/]+\.m3u8(?:\?|$)/)?.[1];
-        return bitrate ? { url, bitrate: Number(bitrate) } : null;
-      })
-      .filter((item): item is { url: string; bitrate: number } => item !== null)
-      .sort((a, b) => b.bitrate - a.bitrate)[0]?.url;
-    // Audio is optional: videos uploaded without sound have no audio playlist.
-    return video
-      ? `twx-hls:${encodeURIComponent(JSON.stringify(audio ? { video, audio } : { video }))}`
-      : null;
+/**
+ * Attaches click (download everything), Shift+click and right-click (choose
+ * what to download) to a button. `pickDefault` narrows the plain click, e.g.
+ * to the photo open in the media viewer.
+ */
+function bindButton(
+  btn: HTMLButtonElement,
+  target: () => ResolveTarget | null,
+  pickDefault: (data: TweetMedia) => Pick[] = allPicks,
+): void {
+  let clickedId: string | undefined;
+  const resolve = async () => {
+    const resolveTarget = target();
+    clickedId = resolveTarget?.tweetId;
+    const data = resolveTarget ? await resolveTweetMedia(resolveTarget) : null;
+    if (!data) notify(t('errorNoMedia'));
+    return data;
   };
+  const progress = (fraction: number) => setButtonProgress(btn, fraction);
 
-  for (const video of Array.from(scope.querySelectorAll<HTMLVideoElement>('video'))) {
-    const poster = video.poster;
-    const mediaId = poster.match(
-      /\/(?:ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\/(\d+)\//,
-    )?.[1];
-    const belongsToVideo = (url: string) =>
-      mediaId ? url.includes(`/${mediaId}/`) || url.includes(`_${mediaId}/`) : singleVideoOnPage;
-    const ownUrls = resourceUrls.filter(belongsToVideo);
-    const hlsMasterUrl = [...ownUrls]
-      .reverse()
-      .find((url) => /\/pl\/[^/]+\.m3u8(?:\?|$)/.test(url));
-    const hlsSource = hlsMasterUrl ?? directHlsSource(ownUrls);
-    if (hlsSource) {
-      if (!seen.has(hlsSource)) {
-        seen.add(hlsSource);
-        media.push({ type: 'video', bestUrl: hlsSource, posterUrl: poster || undefined });
-      }
-      continue;
+  const openMenu = () =>
+    runWithButton(btn, async () => {
+      const data = await resolve();
+      if (!data) return false;
+      const sourceId = clickedId;
+      showMenu(btn, menuEntries(data, (picks) => runWithButton(btn, () => downloadPicks(data, picks, progress, sourceId))));
+      return 'idle';
+    });
+
+  btn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (btn.classList.contains('twx-btn--loading')) return;
+    if (event.shiftKey) {
+      openMenu();
+      return;
     }
-    const directCandidates = [
-      video.currentSrc,
-      video.src,
-      ...Array.from(video.querySelectorAll<HTMLSourceElement>('source')).map((source) => source.src),
-    ].filter(isCompleteMp4Url);
-    const observedCandidates = ownUrls.filter(isCompleteMp4Url);
-    const candidates = [...directCandidates, ...observedCandidates];
-    const bestUrl = candidates.sort((a, b) => videoResolutionScore(b) - videoResolutionScore(a))[0];
-    if (!bestUrl || seen.has(bestUrl)) continue;
-    seen.add(bestUrl);
-    media.push({ type: 'video', bestUrl, posterUrl: poster || undefined });
-  }
-
-  // X can put the selected image candidate in currentSrc/srcset while `src`
-  // contains a placeholder. The /media/ path identifies tweet photos without
-  // relying on dimensions, which may still be zero while a lazy image settles.
-  appendPhotos(scope.querySelectorAll<HTMLImageElement>('img'), media, seen);
-
-  if (media.length === 0) return null;
-
-  const statusLink = scope.querySelector<HTMLAnchorElement>(`a[href*="/status/${tweetId}"]`);
-  const username = statusLink?.pathname.match(/^\/([^/]+)\/status\//)?.[1] ?? '';
-  return { tweetId, username, media };
+    runWithButton(btn, async () => {
+      const data = await resolve();
+      if (!data) return false;
+      return downloadPicks(data, pickDefault(data), progress, clickedId);
+    });
+  });
+  btn.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!btn.classList.contains('twx-btn--loading')) openMenu();
+  });
 }
 
-function isCompleteMp4Url(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname !== 'video.twimg.com' || !parsed.pathname.endsWith('.mp4')) return false;
-    if (/\/aud\//.test(parsed.pathname) || /\/(?:aud|vid)\/[^/]+\/0\/0\//.test(parsed.pathname)) {
-      return false;
-    }
-    const filename = parsed.pathname.split('/').pop()?.toLowerCase();
-    return filename !== 'init.mp4' && filename !== 'initialization.mp4';
-  } catch {
-    return false;
-  }
-}
-
-function videoResolutionScore(url: string): number {
-  const dimensions = url.match(/\/(\d+)x(\d+)\//);
-  if (!dimensions) return 0;
-  return Number(dimensions[1]) * Number(dimensions[2]);
-}
+// ---------------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------------
 
 function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLElement) {
   // X frequently replaces the action bar while keeping the surrounding article.
@@ -504,10 +477,8 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
   // tweet cell wins; removing it here would make detectors steal the button
   // from each other on every scan, since each insertion triggers a new scan.
   const cell =
-    actionBar.closest<HTMLElement>('[data-testid="cellInnerDiv"]') ??
-    actionBar.closest<HTMLElement>(TWEET_SELECTOR) ??
-    scope;
-  if (cell?.querySelector('.twx-btn-wrap')) return;
+    actionBar.closest<HTMLElement>(CELL_SELECTOR) ?? actionBar.closest<HTMLElement>(TWEET_SELECTOR) ?? scope;
+  if (cell?.querySelector('.twx-btn-wrap:not(.twx-btn-wrap--viewer)')) return;
   // Media can render after the action bar; later scans add the button then.
   if (getSettings().buttonMode === 'media' && !articleHasMedia(cell ?? scope ?? actionBar)) return;
   // X keeps previous routes mounted but hidden: a button left there for the
@@ -522,287 +493,203 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
   const wrap = document.createElement('div');
   wrap.className = 'twx-btn-wrap';
   wrap.dataset.twxTweetId = tweetId;
+  const btn = createDownloadButton(t('buttonLabel'));
+  if (getSettings().rememberDownloads && isDownloaded(tweetId)) markButtonDownloaded(btn);
 
-  const btn = createDownloadButton('Download tweet media');
-
-  btn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setButtonState(btn, 'loading');
-    // Any unexpected failure must end the loading state instead of leaving the
-    // spinner running forever.
-    downloadTweetMedia().catch((error: unknown) => {
-      console.error('[TWX] download failed', error);
-      setButtonState(btn, 'error');
-      const message = error instanceof Error ? error.message : String(error);
-      notify(
-        /context invalidated/i.test(message)
-          ? 'The extension was updated. Reload this page (F5) and try again.'
-          : `Download failed: ${message}`,
-      );
-    });
-  });
-
-  const downloadTweetMedia = async () => {
-    // React may replace the tweet container after the button was injected.
-    // Resolve its live container at click time before reading rendered media.
-    const liveScope = findTweetScope(btn, tweetId) ?? scope;
-    // The action bar's own tweet ID comes first: the media link in the scope may
-    // point to a quoted tweet even when the outer tweet has its own video.
-    const scopedTweetId = mediaTweetId(liveScope);
-    const domData = mediaFromDom(liveScope, scopedTweetId ?? tweetId);
-    const pageTweetId = location.pathname.match(/\/status\/(\d+)/)?.[1];
-    const candidateIds = [tweetId, scopedTweetId, pageTweetId].filter(
-      (id, index, all): id is string => !!id && all.indexOf(id) === index,
-    );
-    const lookup = () => cachedMediaFor(candidateIds, liveScope);
-    // The API response carries progressive MP4 URLs, which download directly
-    // and much faster than rebuilding HLS. Wait for it only briefly when the
-    // DOM already offers a usable source, and a single time overall.
-    const domNeedsApi = !domData || domData.media.some((item) => item.type !== 'photo');
-    debugLog('click', {
-      tweetId,
-      scopedTweetId,
-      pageTweetId,
-      renderedMediaIds: renderedMediaIds(liveScope),
-      domData,
-    });
-    // Syndication is keyed by the tweet ID, so it is preferred over reading the
-    // rendered player, which has to guess which playlist belongs to which video.
-    let source = 'api-cache';
-    let data = lookup();
-    if (!data && domNeedsApi) {
-      source = 'syndication';
-      data = await fetchSyndicationMedia(candidateIds, liveScope);
-    }
-    if (!data && domNeedsApi) {
-      source = 'api-wait';
-      data = await waitForCachedMedia(lookup, domData ? 1200 : 3000);
-    }
-    if (!data) {
-      source = 'dom';
-      data = domData;
-    }
-    if (!data) {
-      // The first click can cause X's player to request its HLS playlists. The
-      // initial DOM read happens before those resources exist, so inspect the
-      // live player once more after the API wait instead of requiring a second click.
-      const refreshedScope = findTweetScope(btn, tweetId) ?? liveScope;
-      source = 'dom-retry';
-      data =
-        mediaFromDom(refreshedScope, scopedTweetId ?? tweetId) ??
-        mediaFromNearbyPhotos(actionBar);
-    }
-    if (!data || data.media.length === 0) {
-      setButtonState(btn, 'error');
-      notify(
-        'No downloadable media found for this tweet.\n' +
-          'Try opening the tweet on its own page so the API response is captured.',
-      );
-      return;
-    }
-    debugLog('resolved', source, data);
-
-    const template = getSettings().filenameTemplate;
-    data = { ...data, media: data.media.map(withPhotoQuality) };
-    const total = data.media.length;
-    const regularItems = data.media
-      .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => !item.bestUrl.includes('.m3u8') && !item.bestUrl.startsWith('twx-hls:'));
-    const results = await downloadMany(
-      regularItems.map(({ item, idx }) => ({
-        url: item.bestUrl,
-        filename: filenameForTweet(data!.username, data!.tweetId, item, idx, total, template),
-      })),
-    );
-
-    for (const { item, idx } of data.media
-      .map((mediaItem, mediaIndex) => ({ item: mediaItem, idx: mediaIndex }))
-      .filter(
-        ({ item: mediaItem }) =>
-          mediaItem.bestUrl.includes('.m3u8') || mediaItem.bestUrl.startsWith('twx-hls:'),
-      )) {
-      const filename = filenameForTweet(data.username, data.tweetId, item, idx, total, template);
-      try {
-        debugLog('rebuilding HLS', item.bestUrl);
-        saveBlob(
-          await hlsToMp4(item.bestUrl, (fraction) => setButtonProgress(btn, fraction)),
-          filename,
-        );
-        results.push({ ok: true, filename });
-      } catch (error) {
-        results.push({
-          ok: false,
-          filename,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    const failures = results.filter((r) => !r.ok);
-    if (failures.length === 0) {
-      setButtonState(btn, 'ok');
-      return;
-    }
-
-    setButtonState(btn, 'error');
-    const lines = failures.map((f) => `• ${f.filename}: ${f.error ?? 'unknown error'}`);
-    notify(`${failures.length} of ${total} download(s) failed:\n\n${lines.join('\n')}`);
-  };
+  bindButton(btn, () => ({
+    tweetId,
+    scope,
+    actionBar,
+    refreshScope: () => findTweetScope(btn, tweetId) ?? scope,
+  }));
 
   wrap.appendChild(btn);
   actionBar.appendChild(wrap);
 }
 
-const STATUS_ID_PATTERN = /\/status\/(\d+)/;
-
-function statusIdFromLink(link: HTMLAnchorElement | null): string | null {
-  return link?.getAttribute('href')?.match(STATUS_ID_PATTERN)?.[1] ?? null;
-}
-
-function looksLikeActionBar(group: HTMLElement): boolean {
-  const controls = group.querySelectorAll('button, a[href], [role="button"]').length;
-  const rect = group.getBoundingClientRect();
-  return controls >= 4 && rect.height > 0 && rect.height <= 140 && !!group.querySelector('svg');
-}
-
-function tweetIdFromActionBar(actionBar: HTMLElement): string | null {
-  // Permalink and some timeline variants render reply as a link carrying the ID.
-  const replyLink = actionBar.querySelector<HTMLAnchorElement>(
-    'a[href*="/compose/post?in_reply_to="]',
-  );
-  if (replyLink) {
-    const id = new URL(replyLink.href, location.href).searchParams.get('in_reply_to');
-    if (id) return id;
-  }
-
-  // Other role="group" elements (media grids, cards) also contain status
-  // links, so everything below only applies to bars shaped like action bars.
-  if (!looksLikeActionBar(actionBar)) return null;
-  if (actionBar.querySelector('a[href*="/photo/"], a[href*="/video/"], img[src*="/media/"], video')) {
-    return null;
-  }
-
-  // Profile and home timelines render reply as a plain button. The views
-  // counter still links to /status/<id>/analytics inside the same bar.
-  const analyticsId = statusIdFromLink(
-    actionBar.querySelector<HTMLAnchorElement>('a[href*="/status/"][href*="/analytics"]'),
-  );
-  if (analyticsId) return analyticsId;
-
-  return tweetIdNear(actionBar);
-}
-
-const PERMALINK_PATTERN = /^(?:https?:\/\/[^/]+)?\/[^/]+\/status\/(\d+)\/?(?:[?#]|$)/;
-const MEDIA_LINK_PATTERN = /\/status\/(\d+)\/(?:photo|video)\//;
-
-// Walks up to the smallest ancestor that identifies the tweet. The first
-// timestamp/permalink in document order is the outer tweet, so quoted tweets
-// inside the same cell do not take over. X does not always render the
-// timestamp as <time>, so a bare permalink is accepted as well.
-function tweetIdNear(actionBar: HTMLElement): string | null {
-  const boundary = tweetBoundary(actionBar);
-  let current: HTMLElement | null = actionBar.parentElement;
-  for (let depth = 0; current && current !== document.body && depth < 25; depth += 1) {
-    const timeLink = current.querySelector('a[href*="/status/"] time')?.closest<HTMLAnchorElement>('a');
-    const timeId = statusIdFromLink(timeLink ?? null);
-    if (timeId) return timeId;
-    for (const link of Array.from(current.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'))) {
-      const id = link.getAttribute('href')?.match(PERMALINK_PATTERN)?.[1];
-      if (id) return id;
-    }
-    if (current === boundary) break;
-    current = current.parentElement;
-  }
-  // Media-only cards still link to /status/<id>/photo/<n>.
-  const scope = boundary ?? actionBar.parentElement;
-  for (const link of Array.from(scope?.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]') ?? [])) {
-    const id = link.getAttribute('href')?.match(MEDIA_LINK_PATTERN)?.[1];
-    if (id) return id;
-  }
-  return null;
-}
-
-// Used when X stops marking the action bar with role="group": the bar is the
-// lowest row of at least four icon controls in the tweet, and its container is
-// the closest element holding all of them.
-function findStructuralActionBar(root: HTMLElement): HTMLElement | null {
-  const controls = Array.from(
-    root.querySelectorAll<HTMLElement>('button, [role="button"], a[href]'),
-  )
-    .filter((control) => {
-      if (!control.querySelector('svg')) return false;
-      if (control.closest('video, [data-testid="videoComponent"], [data-testid="tweetPhoto"]')) return false;
-      const owner = control.closest<HTMLElement>(`${TWEET_SELECTOR}, [data-testid="cellInnerDiv"]`);
-      return owner === root || (!!owner && root.contains(owner) && !owner.matches(TWEET_SELECTOR));
-    })
-    .map((control) => ({ control, rect: control.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.width > 0 && rect.height > 0 && rect.height <= 60);
-
-  const rows: Array<{ y: number; items: HTMLElement[] }> = [];
-  for (const { control, rect } of controls) {
-    const y = rect.top + rect.height / 2;
-    const row = rows.find((candidate) => Math.abs(candidate.y - y) <= 6);
-    if (row) row.items.push(control);
-    else rows.push({ y, items: [control] });
-  }
-
-  const sorted = rows.filter((row) => row.items.length >= 4).sort((a, b) => b.y - a.y);
-  for (const row of sorted) {
-    let container: HTMLElement | null = row.items[0].parentElement;
-    while (container && !row.items.every((item) => container!.contains(item))) {
-      container = container.parentElement;
-    }
-    if (!container || !root.contains(container)) continue;
-    const rect = container.getBoundingClientRect();
-    if (rect.height > 80) continue;
-    if (container.querySelector('time, img[src*="/media/"], video, [data-testid="tweetText"]')) continue;
-    return container;
-  }
-  return null;
-}
-
-function scan() {
-  // Start from the action bars because X changes article and media markup
-  // often. The tweet ID comes from the reply link, the views link or the
-  // timestamp, so bars without a reply link (profile timelines) still work.
-  document.querySelectorAll<HTMLElement>('[role="group"]').forEach((actionBar) => {
-    if (actionBar.querySelector(':scope > .twx-btn-wrap')) return;
-    const tweetId = tweetIdFromActionBar(actionBar);
-    if (!tweetId) return;
-
-    const article = findTweetScope(actionBar, tweetId);
-    injectButton(actionBar, tweetId, article);
+// Floating button in the full-screen media viewer (/status/<id>/photo/<n>).
+// A plain click saves the item on screen; Shift/right-click lists them all.
+function syncViewerButton(): void {
+  const route = location.pathname.match(VIEWER_ROUTE);
+  const dialog = route ? document.querySelector<HTMLElement>(DIALOG_SELECTOR) : null;
+  document.querySelectorAll('.twx-btn-wrap--viewer').forEach((wrap) => {
+    if (!dialog || !dialog.contains(wrap)) wrap.remove();
   });
+  if (!dialog || dialog.querySelector('.twx-btn-wrap--viewer')) return;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'twx-btn-wrap twx-btn-wrap--viewer';
+  const btn = createDownloadButton(t('viewerButtonLabel'));
+  bindButton(
+    btn,
+    () => {
+      const current = location.pathname.match(VIEWER_ROUTE);
+      return current ? { tweetId: current[1], scope: dialog } : null;
+    },
+    (data) => {
+      const position = Number(location.pathname.match(VIEWER_ROUTE)?.[3] ?? 0) - 1;
+      const item = data.media[position];
+      return item ? [{ item, index: position }] : allPicks(data);
+    },
+  );
+  wrap.appendChild(btn);
+  dialog.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------------------
+// Context menu and keyboard shortcut
+// ---------------------------------------------------------------------------
+
+function downloadFromContextMenu(srcUrl: string | undefined): void {
+  const target = lastContextTarget;
+  if (!target) {
+    notify(t('errorNoTweet'));
+    return;
+  }
+  const dialog = target.closest<HTMLElement>(DIALOG_SELECTOR);
+  const viewerId = dialog ? location.pathname.match(VIEWER_ROUTE)?.[1] : undefined;
+  const boundary = tweetBoundary(target);
+  const linkId = statusIdFromLink(target.closest<HTMLAnchorElement>('a[href*="/status/"]'));
+  const buttonId = boundary?.querySelector<HTMLElement>('.twx-btn-wrap[data-twx-tweet-id]')?.dataset.twxTweetId;
+  const tweetId =
+    viewerId ?? linkId ?? buttonId ?? (target instanceof HTMLElement ? tweetIdNear(target) : null);
+  if (!tweetId) {
+    notify(t('errorNoTweet'));
+    return;
+  }
+  const scope = dialog ?? (target instanceof HTMLElement ? findTweetScope(target, tweetId) : undefined);
+  const video = target.closest('video') ?? boundary?.querySelector('video');
+  const wantedId = mediaIdFromUrl(srcUrl) ?? mediaIdFromUrl(video?.poster);
+
+  runWithToast(async () => {
+    const data = await resolveTweetMedia({ tweetId, scope });
+    if (!data) {
+      notify(t('errorNoMedia'));
+      return false;
+    }
+    const index = wantedId ? data.media.findIndex((item) => itemMediaId(item) === wantedId) : -1;
+    const picks = index >= 0 ? [{ item: data.media[index], index }] : allPicks(data);
+    return downloadPicks(data, picks, undefined, tweetId);
+  });
+}
+
+function downloadFromShortcut(): void {
+  const viewerRoute = location.pathname.match(VIEWER_ROUTE);
+  const viewerButton = viewerRoute ? document.querySelector<HTMLButtonElement>('.twx-btn-wrap--viewer .twx-btn') : null;
+  if (viewerButton) {
+    viewerButton.click();
+    return;
+  }
+  const article = focusedOrVisibleTweet();
+  if (!article) {
+    notify(t('errorNoTweet'));
+    return;
+  }
+  const boundary = tweetBoundary(article) ?? article;
+  const button = boundary.querySelector<HTMLButtonElement>('.twx-btn-wrap:not(.twx-btn-wrap--viewer) .twx-btn');
+  if (button) {
+    button.scrollIntoView({ block: 'nearest' });
+    button.click();
+    return;
+  }
+  // No button (e.g. "only tweets with media" mode hides it): download anyway.
+  const actionBar = findActionBar(article) ?? findStructuralActionBar(article);
+  const tweetId = (actionBar && tweetIdNear(actionBar)) ?? tweetIdFromArticle(article);
+  if (!tweetId) {
+    notify(t('errorNoTweet'));
+    return;
+  }
+  runWithToast(async () => {
+    const data = await resolveTweetMedia({ tweetId, scope: article, actionBar: actionBar ?? undefined });
+    if (!data) {
+      notify(t('errorNoMedia'));
+      return false;
+    }
+    return downloadPicks(data, allPicks(data), undefined, tweetId);
+  });
+}
+
+function bindExtensionMessages(): void {
+  document.addEventListener('contextmenu', (event) => (lastContextTarget = event.target as Element), true);
+  try {
+    chrome.runtime.onMessage.addListener((message: { type?: string; srcUrl?: string }) => {
+      if (message?.type === TWX_CONTEXT_DOWNLOAD) downloadFromContextMenu(message.srcUrl);
+      else if (message?.type === TWX_COMMAND_DOWNLOAD) downloadFromShortcut();
+    });
+  } catch {
+    // Extension context invalidated.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning
+// ---------------------------------------------------------------------------
+
+// Elements added since the last scan. Only their tweets are inspected, so a
+// counter update or a new reply does not trigger a walk over the whole page.
+const pendingRoots = new Set<Element>();
+let fullScanPending = true;
+const FULL_SCAN_THRESHOLD = 60;
+
+function scanRoots(): ParentNode[] {
+  if (fullScanPending || pendingRoots.size > FULL_SCAN_THRESHOLD) {
+    fullScanPending = false;
+    pendingRoots.clear();
+    return [document];
+  }
+  const roots = new Set<Element>();
+  for (const node of pendingRoots) {
+    if (!node.isConnected) continue;
+    roots.add(node.closest(CELL_SELECTOR) ?? node.closest(TWEET_SELECTOR) ?? node);
+  }
+  pendingRoots.clear();
+  // Drop roots nested in another root: the outer one covers them.
+  return Array.from(roots).filter(
+    (root) => !Array.from(roots).some((other) => other !== root && other.contains(root)),
+  );
+}
+
+function scanRoot(root: ParentNode): void {
+  // Start from the action bars because X changes article and media markup
+  // often. The tweet ID comes from the reply link, the views link, the
+  // timestamp or the permalink, so bars without a reply link still work.
+  for (const actionBar of queryWithin(root, '[role="group"]')) {
+    if (actionBar.querySelector(':scope > .twx-btn-wrap')) continue;
+    if (actionBar.closest(DIALOG_SELECTOR) && location.pathname.match(VIEWER_ROUTE)) continue;
+    const tweetId = tweetIdFromActionBar(actionBar);
+    if (tweetId) injectButton(actionBar, tweetId, findTweetScope(actionBar, tweetId));
+  }
 
   // Fallback for older X variants where reply is not rendered as a link.
-  document.querySelectorAll<HTMLElement>(TWEET_SELECTOR).forEach((article) => {
-    if (!articleHasMedia(article)) return;
+  for (const article of queryWithin(root, TWEET_SELECTOR)) {
+    if (!articleHasMedia(article)) continue;
     const tweetId = tweetIdFromArticle(article);
     const actionBar = findActionBar(article);
     if (tweetId && actionBar) injectButton(actionBar, tweetId, article);
-  });
+  }
 
   // Newer X layouts may drop role="group" from the action bar. Locate it from
   // its shape instead, for every tweet that still has no button.
-  document
-    .querySelectorAll<HTMLElement>(`${TWEET_SELECTOR}, [data-testid="cellInnerDiv"]`)
-    .forEach((root) => {
-      if (root.querySelector('.twx-btn-wrap')) return;
-      if (root.matches('[data-testid="cellInnerDiv"]') && root.querySelector(TWEET_SELECTOR)) return;
-      if (root.parentElement?.closest(TWEET_SELECTOR)) return;
-      const actionBar = findStructuralActionBar(root);
-      if (!actionBar) return;
-      const tweetId = tweetIdNear(actionBar);
-      if (tweetId) injectButton(actionBar, tweetId, findTweetScope(actionBar, tweetId));
-    });
+  for (const tweetRoot of queryWithin(root, `${TWEET_SELECTOR}, ${CELL_SELECTOR}`)) {
+    if (tweetRoot.querySelector('.twx-btn-wrap')) continue;
+    if (tweetRoot.matches(CELL_SELECTOR) && tweetRoot.querySelector(TWEET_SELECTOR)) continue;
+    if (tweetRoot.parentElement?.closest(TWEET_SELECTOR)) continue;
+    const actionBar = findStructuralActionBar(tweetRoot);
+    if (!actionBar) continue;
+    const tweetId = tweetIdNear(actionBar);
+    if (tweetId) injectButton(actionBar, tweetId, findTweetScope(actionBar, tweetId));
+  }
+}
+
+function scan() {
+  for (const root of scanRoots()) scanRoot(root);
+  syncViewerButton();
 
   // When replies are restricted, X omits the reply link used by the primary
   // detector. On a permalink, locate the compact horizontal action group
-  // immediately below the tweet media instead.
-  // Buttons on replies or recommended posts below must not stop this: only a
-  // visible button for the permalink tweet itself counts.
-  const permalinkId = location.pathname.match(/\/status\/(\d+)/)?.[1];
+  // immediately below the tweet media instead. Only a visible button for the
+  // permalink tweet itself counts.
+  const permalinkId = location.pathname.match(/\/status\/(\d+)\/?$/)?.[1];
   if (permalinkId && !hasVisibleButton(permalinkId)) {
     const match = findPermalinkActionBar(permalinkId);
     if (match) injectButton(match.actionBar, permalinkId, match.scope);
@@ -822,6 +709,7 @@ function logMissingPermalinkButton(
   match: { actionBar: HTMLElement; scope?: HTMLElement } | null,
 ): void {
   // Logged once per tweet, only after the page had time to render its media.
+  if (!getSettings().debugLogging) return;
   if (lastMissingLog === tweetId || !document.querySelector('video, img[src*="/media/"]')) return;
   lastMissingLog = tweetId;
   debugLog('no button for permalink tweet', {
@@ -837,7 +725,8 @@ function logMissingPermalinkButton(
   });
 }
 
-function scheduleScan(delayMs = 400): void {
+function scheduleScan(delayMs = 400, full = false): void {
+  if (full) fullScanPending = true;
   if (scanTimer !== undefined) return;
   scanTimer = window.setTimeout(() => {
     scanTimer = undefined;
@@ -853,28 +742,52 @@ function startDomObserver() {
   }
 
   // X performs many small DOM mutations while videos play and counters update.
-  // Coalesce them so a full document scan never runs for every individual change.
+  // Coalesce them so a scan never runs for every individual change.
+  let lastPath = location.pathname;
   const observer = new MutationObserver((mutations) => {
-    const hasAddedElements = mutations.some((mutation) =>
-      Array.from(mutation.addedNodes).some((node) => node.nodeType === Node.ELEMENT_NODE),
-    );
-    if (hasAddedElements) scheduleScan();
+    let added = false;
+    for (const mutation of mutations) {
+      for (const node of Array.from(mutation.addedNodes)) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const element = node as Element;
+        // Our own buttons and toasts must not trigger scans of their own.
+        if (element.matches('.twx-btn-wrap, .twx-toasts, .twx-toast, .twx-menu')) continue;
+        pendingRoots.add(element);
+        added = true;
+      }
+    }
+    // A route change can reuse every element of the page: look at all of it.
+    const pathChanged = location.pathname !== lastPath;
+    lastPath = location.pathname;
+    if (added || pathChanged) scheduleScan(400, pathChanged);
   });
   observer.observe(root, { childList: true, subtree: true });
   scan();
 }
 
 function onSettingsChanged(settings: Settings, previous: Settings): void {
-  if (settings.buttonMode === previous.buttonMode) return;
-  // Rebuild the buttons so the new visibility rule applies to visible tweets.
-  document.querySelectorAll('.twx-btn-wrap').forEach((wrap) => wrap.remove());
-  scheduleScan(0);
+  if (settings.buttonMode === previous.buttonMode && settings.rememberDownloads === previous.rememberDownloads) return;
+  // Rebuild the buttons so the new rules apply to the visible tweets.
+  document.querySelectorAll('.twx-btn-wrap:not(.twx-btn-wrap--viewer)').forEach((wrap) => wrap.remove());
+  scheduleScan(0, true);
+}
+
+// History changes in another tab (or "clear history" in the popup) update the
+// buttons that are idle or marked here.
+function onHistoryChanged(): void {
+  const remember = getSettings().rememberDownloads;
+  document.querySelectorAll<HTMLElement>('.twx-btn-wrap[data-twx-tweet-id]').forEach((wrap) => {
+    const btn = wrap.querySelector<HTMLButtonElement>('.twx-btn');
+    if (!btn || btn.classList.contains('twx-btn--loading') || btn.classList.contains('twx-btn--error')) return;
+    if (remember && isDownloaded(wrap.dataset.twxTweetId!)) markButtonDownloaded(btn);
+    else setButtonState(btn, 'idle');
+  });
 }
 
 export function initTwitterModule() {
   if (twitterModuleStarted) return;
   twitterModuleStarted = true;
   bindGraphqlListener();
-  void watchSettings(onSettingsChanged).finally(startDomObserver);
+  bindExtensionMessages();
+  void Promise.all([watchSettings(onSettingsChanged), watchHistory(onHistoryChanged)]).finally(startDomObserver);
 }
-

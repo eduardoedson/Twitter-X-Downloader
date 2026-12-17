@@ -1,0 +1,201 @@
+{
+  "extName": {
+    "message": "Twitter/X Downloader"
+  },
+  "extDescription": {
+    "message": "Download photos, GIFs and videos from X (Twitter) with one click."
+  },
+  "commandDescription": {
+    "message": "Download the media of the selected tweet"
+  },
+  "contextMenuTitle": {
+    "message": "Download media from this tweet"
+  },
+  "buttonLabel": {
+    "message": "Download media (Shift+click or right-click to choose)"
+  },
+  "buttonAlreadyDownloaded": {
+    "message": "Already downloaded – click to download again"
+  },
+  "viewerButtonLabel": {
+    "message": "Download this media (Shift+click or right-click to choose)"
+  },
+  "menuAll": {
+    "message": "Download all ($P1$)",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuPhoto": {
+    "message": "Photo $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuVideo": {
+    "message": "Video $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuGif": {
+    "message": "GIF $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuCover": {
+    "message": "Cover of video $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorReload": {
+    "message": "The extension was updated. Reload this page (F5) and try again."
+  },
+  "errorFailed": {
+    "message": "Download failed: $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoMedia": {
+    "message": "No downloadable media found for this tweet. Try opening the tweet on its own page."
+  },
+  "errorSomeFailed": {
+    "message": "$P1$ of $P2$ download(s) failed:",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "errorNoTweet": {
+    "message": "No tweet found here."
+  },
+  "toastStarted": {
+    "message": "Looking for the media…"
+  },
+  "toastDone": {
+    "message": "Download started."
+  },
+  "popupHint": {
+    "message": "Click the green download icon in a tweet. Shift+click or right-click it to choose which file to save."
+  },
+  "sectionButton": {
+    "message": "Button"
+  },
+  "buttonModeLabel": {
+    "message": "Show the download button on"
+  },
+  "buttonModeAll": {
+    "message": "All tweets"
+  },
+  "buttonModeMedia": {
+    "message": "Only tweets with photos or videos"
+  },
+  "sectionFiles": {
+    "message": "Files"
+  },
+  "photoQualityLabel": {
+    "message": "Photo quality"
+  },
+  "photoOrig": {
+    "message": "Original"
+  },
+  "photo4096": {
+    "message": "4096 px"
+  },
+  "photoLarge": {
+    "message": "Large (2048 px)"
+  },
+  "photoMedium": {
+    "message": "Medium (1200 px)"
+  },
+  "videoQualityLabel": {
+    "message": "Video quality"
+  },
+  "videoBest": {
+    "message": "Best"
+  },
+  "videoMedium": {
+    "message": "Medium"
+  },
+  "videoSmallest": {
+    "message": "Smallest file"
+  },
+  "filenameLabel": {
+    "message": "File name"
+  },
+  "filenameHelp": {
+    "message": "Tokens: {username} {tweetId} {n} {type} {date} {tweetDate} {text}. {n} is added automatically when a tweet has several files; {date} is today, {tweetDate} is when the tweet was posted."
+  },
+  "subfolderLabel": {
+    "message": "Subfolder in Downloads"
+  },
+  "subfolderPlaceholder": {
+    "message": "e.g. TwitterX"
+  },
+  "saveAsLabel": {
+    "message": "Ask where to save each file"
+  },
+  "sectionHistory": {
+    "message": "History"
+  },
+  "rememberLabel": {
+    "message": "Remember downloaded tweets and mark their button"
+  },
+  "historyCount": {
+    "message": "$P1$ tweet(s) in history",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearHistory": {
+    "message": "Clear history"
+  },
+  "sectionShortcut": {
+    "message": "Keyboard shortcut"
+  },
+  "shortcutHelp": {
+    "message": "Downloads the selected tweet (J/K) or the one most visible on screen."
+  },
+  "shortcutNone": {
+    "message": "Not set"
+  },
+  "shortcutChange": {
+    "message": "Change"
+  },
+  "sectionOther": {
+    "message": "Other"
+  },
+  "alertsLabel": {
+    "message": "Show a message when a download fails"
+  },
+  "debugLabel": {
+    "message": "Debug logs in the page console"
+  },
+  "resetDefaults": {
+    "message": "Restore defaults"
+  },
+  "saved": {
+    "message": "Saved"
+  }
+}

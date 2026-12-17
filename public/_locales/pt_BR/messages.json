@@ -1,0 +1,201 @@
+{
+  "extName": {
+    "message": "Twitter/X Downloader"
+  },
+  "extDescription": {
+    "message": "Baixe fotos, GIFs e vídeos do X (Twitter) com um clique."
+  },
+  "commandDescription": {
+    "message": "Baixar a mídia do tweet selecionado"
+  },
+  "contextMenuTitle": {
+    "message": "Baixar mídia deste tweet"
+  },
+  "buttonLabel": {
+    "message": "Baixar mídia (Shift+clique ou botão direito para escolher)"
+  },
+  "buttonAlreadyDownloaded": {
+    "message": "Já baixado – clique para baixar de novo"
+  },
+  "viewerButtonLabel": {
+    "message": "Baixar esta mídia (Shift+clique ou botão direito para escolher)"
+  },
+  "menuAll": {
+    "message": "Baixar tudo ($P1$)",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuPhoto": {
+    "message": "Foto $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuVideo": {
+    "message": "Vídeo $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuGif": {
+    "message": "GIF $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuCover": {
+    "message": "Capa do vídeo $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorReload": {
+    "message": "A extensão foi atualizada. Recarregue a página (F5) e tente de novo."
+  },
+  "errorFailed": {
+    "message": "Falha no download: $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoMedia": {
+    "message": "Nenhuma mídia encontrada neste tweet. Tente abrir o tweet na página dele."
+  },
+  "errorSomeFailed": {
+    "message": "$P1$ de $P2$ download(s) falharam:",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "errorNoTweet": {
+    "message": "Nenhum tweet encontrado aqui."
+  },
+  "toastStarted": {
+    "message": "Procurando a mídia…"
+  },
+  "toastDone": {
+    "message": "Download iniciado."
+  },
+  "popupHint": {
+    "message": "Clique no ícone verde de download do tweet. Use Shift+clique ou o botão direito para escolher qual arquivo salvar."
+  },
+  "sectionButton": {
+    "message": "Botão"
+  },
+  "buttonModeLabel": {
+    "message": "Mostrar o botão de download em"
+  },
+  "buttonModeAll": {
+    "message": "Todos os tweets"
+  },
+  "buttonModeMedia": {
+    "message": "Só tweets com fotos ou vídeos"
+  },
+  "sectionFiles": {
+    "message": "Arquivos"
+  },
+  "photoQualityLabel": {
+    "message": "Qualidade das fotos"
+  },
+  "photoOrig": {
+    "message": "Original"
+  },
+  "photo4096": {
+    "message": "4096 px"
+  },
+  "photoLarge": {
+    "message": "Grande (2048 px)"
+  },
+  "photoMedium": {
+    "message": "Média (1200 px)"
+  },
+  "videoQualityLabel": {
+    "message": "Qualidade dos vídeos"
+  },
+  "videoBest": {
+    "message": "Máxima"
+  },
+  "videoMedium": {
+    "message": "Média"
+  },
+  "videoSmallest": {
+    "message": "Menor arquivo"
+  },
+  "filenameLabel": {
+    "message": "Nome do arquivo"
+  },
+  "filenameHelp": {
+    "message": "Marcadores: {username} {tweetId} {n} {type} {date} {tweetDate} {text}. O {n} é adicionado sozinho quando o tweet tem vários arquivos; {date} é a data de hoje e {tweetDate} a data do tweet."
+  },
+  "subfolderLabel": {
+    "message": "Subpasta em Downloads"
+  },
+  "subfolderPlaceholder": {
+    "message": "ex.: TwitterX"
+  },
+  "saveAsLabel": {
+    "message": "Perguntar onde salvar cada arquivo"
+  },
+  "sectionHistory": {
+    "message": "Histórico"
+  },
+  "rememberLabel": {
+    "message": "Lembrar tweets baixados e marcar o botão"
+  },
+  "historyCount": {
+    "message": "$P1$ tweet(s) no histórico",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearHistory": {
+    "message": "Limpar histórico"
+  },
+  "sectionShortcut": {
+    "message": "Atalho de teclado"
+  },
+  "shortcutHelp": {
+    "message": "Baixa o tweet selecionado (J/K) ou o mais visível na tela."
+  },
+  "shortcutNone": {
+    "message": "Não definido"
+  },
+  "shortcutChange": {
+    "message": "Alterar"
+  },
+  "sectionOther": {
+    "message": "Outros"
+  },
+  "alertsLabel": {
+    "message": "Mostrar aviso quando um download falhar"
+  },
+  "debugLabel": {
+    "message": "Logs de depuração no console da página"
+  },
+  "resetDefaults": {
+    "message": "Restaurar padrões"
+  },
+  "saved": {
+    "message": "Salvo"
+  }
+}

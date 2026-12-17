@@ -8,6 +8,10 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'esnext',
+    rollupOptions: {
+      // Not referenced by the manifest: created at runtime by the service worker.
+      input: { offscreen: 'src/offscreen/index.html' },
+    },
   },
   server: {
     port: 5173,

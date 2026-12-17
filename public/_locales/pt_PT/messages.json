@@ -1,0 +1,201 @@
+{
+  "extName": {
+    "message": "Twitter/X Downloader"
+  },
+  "extDescription": {
+    "message": "Transfira fotos, GIFs e vídeos do X (Twitter) com um clique."
+  },
+  "commandDescription": {
+    "message": "Transferir a multimédia do tweet selecionado"
+  },
+  "contextMenuTitle": {
+    "message": "Transferir multimédia deste tweet"
+  },
+  "buttonLabel": {
+    "message": "Transferir multimédia (Shift+clique ou botão direito para escolher)"
+  },
+  "buttonAlreadyDownloaded": {
+    "message": "Já transferido – clique para transferir novamente"
+  },
+  "viewerButtonLabel": {
+    "message": "Transferir esta multimédia (Shift+clique ou botão direito para escolher)"
+  },
+  "menuAll": {
+    "message": "Transferir tudo ($P1$)",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuPhoto": {
+    "message": "Foto $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuVideo": {
+    "message": "Vídeo $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuGif": {
+    "message": "GIF $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menuCover": {
+    "message": "Capa do vídeo $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorReload": {
+    "message": "A extensão foi atualizada. Recarregue a página (F5) e tente novamente."
+  },
+  "errorFailed": {
+    "message": "A transferência falhou: $P1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoMedia": {
+    "message": "Nenhuma multimédia encontrada neste tweet. Tente abrir o tweet na respetiva página."
+  },
+  "errorSomeFailed": {
+    "message": "$P1$ de $P2$ transferência(s) falharam:",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "errorNoTweet": {
+    "message": "Nenhum tweet encontrado aqui."
+  },
+  "toastStarted": {
+    "message": "A procurar a multimédia…"
+  },
+  "toastDone": {
+    "message": "Transferência iniciada."
+  },
+  "popupHint": {
+    "message": "Clique no ícone verde de transferência do tweet. Use Shift+clique ou o botão direito para escolher o ficheiro a guardar."
+  },
+  "sectionButton": {
+    "message": "Botão"
+  },
+  "buttonModeLabel": {
+    "message": "Mostrar o botão de transferência em"
+  },
+  "buttonModeAll": {
+    "message": "Todos os tweets"
+  },
+  "buttonModeMedia": {
+    "message": "Apenas tweets com fotos ou vídeos"
+  },
+  "sectionFiles": {
+    "message": "Ficheiros"
+  },
+  "photoQualityLabel": {
+    "message": "Qualidade das fotos"
+  },
+  "photoOrig": {
+    "message": "Original"
+  },
+  "photo4096": {
+    "message": "4096 px"
+  },
+  "photoLarge": {
+    "message": "Grande (2048 px)"
+  },
+  "photoMedium": {
+    "message": "Média (1200 px)"
+  },
+  "videoQualityLabel": {
+    "message": "Qualidade dos vídeos"
+  },
+  "videoBest": {
+    "message": "Máxima"
+  },
+  "videoMedium": {
+    "message": "Média"
+  },
+  "videoSmallest": {
+    "message": "Ficheiro mais pequeno"
+  },
+  "filenameLabel": {
+    "message": "Nome do ficheiro"
+  },
+  "filenameHelp": {
+    "message": "Marcadores: {username} {tweetId} {n} {type} {date} {tweetDate} {text}. O {n} é adicionado automaticamente quando o tweet tem vários ficheiros; {date} é a data de hoje e {tweetDate} a data do tweet."
+  },
+  "subfolderLabel": {
+    "message": "Subpasta nas Transferências"
+  },
+  "subfolderPlaceholder": {
+    "message": "ex.: TwitterX"
+  },
+  "saveAsLabel": {
+    "message": "Perguntar onde guardar cada ficheiro"
+  },
+  "sectionHistory": {
+    "message": "Histórico"
+  },
+  "rememberLabel": {
+    "message": "Lembrar tweets transferidos e marcar o botão"
+  },
+  "historyCount": {
+    "message": "$P1$ tweet(s) no histórico",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearHistory": {
+    "message": "Limpar histórico"
+  },
+  "sectionShortcut": {
+    "message": "Atalho de teclado"
+  },
+  "shortcutHelp": {
+    "message": "Transfere o tweet selecionado (J/K) ou o mais visível no ecrã."
+  },
+  "shortcutNone": {
+    "message": "Não definido"
+  },
+  "shortcutChange": {
+    "message": "Alterar"
+  },
+  "sectionOther": {
+    "message": "Outros"
+  },
+  "alertsLabel": {
+    "message": "Mostrar aviso quando uma transferência falhar"
+  },
+  "debugLabel": {
+    "message": "Registos de depuração na consola da página"
+  },
+  "resetDefaults": {
+    "message": "Repor predefinições"
+  },
+  "saved": {
+    "message": "Guardado"
+  }
+}

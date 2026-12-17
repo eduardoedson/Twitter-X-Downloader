@@ -58,3 +58,126 @@ export function setButtonState(btn: HTMLButtonElement, state: ButtonState) {
   btn.innerHTML = SVG_DOWNLOAD;
 }
 
+
+export type ToastKind = 'info' | 'success' | 'error';
+
+function toastHost(): HTMLElement {
+  let host = document.querySelector<HTMLElement>('.twx-toasts');
+  if (!host) {
+    host = document.createElement('div');
+    host.className = 'twx-toasts';
+    host.setAttribute('role', 'status');
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  return host;
+}
+
+/** Non-blocking message in the corner of the page, replacing alert(). */
+export function showToast(message: string, kind: ToastKind = 'info', durationMs = kind === 'error' ? 8000 : 3500) {
+  const toast = document.createElement('div');
+  toast.className = `twx-toast twx-toast--${kind}`;
+
+  const text = document.createElement('div');
+  text.className = 'twx-toast-text';
+  text.textContent = message;
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'twx-toast-close';
+  close.setAttribute('aria-label', 'Close');
+  close.textContent = '×';
+
+  toast.append(text, close);
+  toastHost().appendChild(toast);
+
+  let timer = 0;
+  const dismiss = () => {
+    window.clearTimeout(timer);
+    toast.classList.add('twx-toast--leaving');
+    window.setTimeout(() => toast.remove(), 200);
+  };
+  close.addEventListener('click', dismiss);
+  // Keep it while the pointer is over it, so long error lists can be read.
+  toast.addEventListener('mouseenter', () => window.clearTimeout(timer));
+  toast.addEventListener('mouseleave', () => (timer = window.setTimeout(dismiss, 2000)));
+  timer = window.setTimeout(dismiss, durationMs);
+}
+
+export interface MenuEntry {
+  label: string;
+  thumbnailUrl?: string;
+  onSelect: () => void;
+}
+
+let openMenu: { element: HTMLElement; close: () => void } | null = null;
+
+/** Small popover under `anchor` listing the given entries. */
+export function showMenu(anchor: HTMLElement, entries: MenuEntry[]): void {
+  openMenu?.close();
+
+  const menu = document.createElement('div');
+  menu.className = 'twx-menu';
+  menu.setAttribute('role', 'menu');
+
+  for (const entry of entries) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'twx-menu-item';
+    item.setAttribute('role', 'menuitem');
+    if (entry.thumbnailUrl) {
+      const thumb = document.createElement('img');
+      thumb.className = 'twx-menu-thumb';
+      thumb.src = entry.thumbnailUrl;
+      thumb.alt = '';
+      item.appendChild(thumb);
+    }
+    const label = document.createElement('span');
+    label.textContent = entry.label;
+    item.appendChild(label);
+    item.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      entry.onSelect();
+    });
+    menu.appendChild(item);
+  }
+
+  document.body.appendChild(menu);
+  const rect = anchor.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const top = rect.bottom + 4 + menuRect.height > window.innerHeight ? rect.top - menuRect.height - 4 : rect.bottom + 4;
+  const left = Math.min(Math.max(8, rect.right - menuRect.width), window.innerWidth - menuRect.width - 8);
+  menu.style.top = `${Math.max(8, top)}px`;
+  menu.style.left = `${left}px`;
+  menu.querySelector<HTMLButtonElement>('.twx-menu-item')?.focus();
+
+  const onPointer = (event: Event) => {
+    if (!menu.contains(event.target as Node)) close();
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      close();
+      anchor.focus();
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('.twx-menu-item'));
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'ArrowDown' ? index + 1 : index - 1;
+    items[(next + items.length) % items.length]?.focus();
+  };
+  function close() {
+    menu.remove();
+    document.removeEventListener('pointerdown', onPointer, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', close, true);
+    if (openMenu?.element === menu) openMenu = null;
+  }
+  document.addEventListener('pointerdown', onPointer, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', close, true);
+  openMenu = { element: menu, close };
+}
