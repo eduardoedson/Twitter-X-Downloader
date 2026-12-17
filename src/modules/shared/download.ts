@@ -1,4 +1,5 @@
 import { TWX_DOWNLOAD_MESSAGE_TYPE } from '../twitter/constants';
+import { getSettings } from './settings';
 
 export interface DownloadResult {
   ok: boolean;
@@ -17,9 +18,16 @@ interface DownloadResponse {
 }
 
 export function requestDownload(request: DownloadRequest): Promise<DownloadResult> {
+  const { subfolder, saveAs } = getSettings();
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(
-      { type: TWX_DOWNLOAD_MESSAGE_TYPE, url: request.url, filename: request.filename },
+      {
+        type: TWX_DOWNLOAD_MESSAGE_TYPE,
+        url: request.url,
+        filename: request.filename,
+        subfolder,
+        saveAs,
+      },
       (resp: DownloadResponse | undefined) => {
         if (!resp) {
           resolve({

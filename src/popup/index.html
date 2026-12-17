@@ -8,7 +8,64 @@
   <body>
     <div class="container">
       <h1>Twitter/X Downloader</h1>
-      <p>Open any tweet with media on x.com or twitter.com and click the download button in the action bar.</p>
+      <p class="hint">Click the green download icon in a tweet's action bar.</p>
+
+      <form id="settings">
+        <fieldset>
+          <legend>Button</legend>
+          <label class="field">
+            <span>Show the download button on</span>
+            <select name="buttonMode">
+              <option value="all">All tweets</option>
+              <option value="media">Only tweets with photos or videos</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Files</legend>
+          <label class="field">
+            <span>Photo quality</span>
+            <select name="photoQuality">
+              <option value="orig">Original</option>
+              <option value="4096x4096">4096 px</option>
+              <option value="large">Large (2048 px)</option>
+              <option value="medium">Medium (1200 px)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>File name</span>
+            <input name="filenameTemplate" type="text" spellcheck="false" placeholder="{username}-{tweetId}" />
+            <small>Tokens: {username} {tweetId} {n} {type} {date}. {n} is added automatically when a tweet has several files.</small>
+          </label>
+          <label class="field">
+            <span>Subfolder in Downloads</span>
+            <input name="subfolder" type="text" spellcheck="false" placeholder="e.g. TwitterX" />
+          </label>
+          <label class="check">
+            <input name="saveAs" type="checkbox" />
+            <span>Ask where to save each file</span>
+          </label>
+          <small>Videos rebuilt from HLS streams are saved by the page, so they ignore the subfolder and this option.</small>
+        </fieldset>
+
+        <fieldset>
+          <legend>Other</legend>
+          <label class="check">
+            <input name="showErrorAlerts" type="checkbox" />
+            <span>Show a message when a download fails</span>
+          </label>
+          <label class="check">
+            <input name="debugLogging" type="checkbox" />
+            <span>Debug logs in the page console</span>
+          </label>
+        </fieldset>
+      </form>
+
+      <div class="footer">
+        <button type="button" id="reset">Restore defaults</button>
+        <span id="status" role="status"></span>
+      </div>
     </div>
     <script type="module" src="./popup.ts"></script>
   </body>

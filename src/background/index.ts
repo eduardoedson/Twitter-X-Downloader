@@ -1,9 +1,12 @@
+import { sanitizeFolder } from '../modules/shared/settings';
 import { TWX_DOWNLOAD_MESSAGE_TYPE, TWX_SYNDICATION_MESSAGE_TYPE } from '../modules/twitter/constants';
 
 interface DownloadMessage {
   type: typeof TWX_DOWNLOAD_MESSAGE_TYPE;
   url: string;
   filename?: string;
+  subfolder?: string;
+  saveAs?: boolean;
 }
 
 interface SyndicationMessage {
@@ -40,8 +43,8 @@ chrome.runtime.onMessage.addListener(
     chrome.downloads.download(
       {
         url: msg.url,
-        filename: sanitizeFilename(msg.filename ?? 'x-video.mp4'),
-        saveAs: false,
+        filename: withFolder(msg.subfolder, sanitizeFilename(msg.filename ?? 'x-video.mp4')),
+        saveAs: !!msg.saveAs,
       },
       (id) => {
         if (chrome.runtime.lastError || !id) {
@@ -58,6 +61,11 @@ chrome.runtime.onMessage.addListener(
 // Same token the official embed widget derives from the tweet ID.
 function syndicationToken(tweetId: string): string {
   return ((Number(tweetId) / 1e15) * Math.PI).toString(36).replaceAll(/(0+|\.)/g, '');
+}
+
+function withFolder(folder: string | undefined, filename: string): string {
+  const safe = sanitizeFolder(folder ?? '');
+  return safe ? `${safe}/${filename}` : filename;
 }
 
 function sanitizeFilename(name: string): string {

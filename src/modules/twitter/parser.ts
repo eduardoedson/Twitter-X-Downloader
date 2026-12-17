@@ -126,14 +126,26 @@ export function filenameForTweet(
   item: MediaItem,
   index: number,
   total: number,
+  template = '{username}-{tweetId}',
 ): string {
-  const base = `${username || 'x'}-${tweetId}`;
-  const suffix = total > 1 ? `-${index + 1}` : '';
-  if (item.type === 'photo') {
-    const ext = extensionFromUrl(item.bestUrl, 'jpg');
-    return `${base}${suffix}.${ext}`;
-  }
-  return `${base}${suffix}.mp4`;
+  // Multi-media tweets always need a distinct name per file.
+  const pattern = total > 1 && !template.includes('{n}') ? `${template}-{n}` : template;
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const values: Record<string, string> = {
+    username: username || 'x',
+    tweetId,
+    n: String(index + 1),
+    type: item.type,
+    date,
+  };
+  const base =
+    pattern
+      .replace(/\{(username|tweetId|n|type|date)\}/g, (_, key: string) => values[key])
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .trim() || `${values.username}-${tweetId}`;
+  const ext = item.type === 'photo' ? extensionFromUrl(item.bestUrl, 'jpg') : 'mp4';
+  return `${base}.${ext}`;
 }
 
 function parseMediaItem(m: RawMedia | undefined): MediaItem | null {

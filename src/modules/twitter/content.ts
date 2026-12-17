@@ -1,4 +1,5 @@
 import { downloadMany } from '../shared/download';
+import { getSettings, watchSettings, type Settings } from '../shared/settings';
 import { createDownloadButton, setButtonProgress, setButtonState } from '../shared/ui';
 import { hlsToMp4, saveBlob } from './hls';
 import {
@@ -232,7 +233,23 @@ async function fetchSyndicationMedia(
 }
 
 function debugLog(...args: unknown[]): void {
-  console.info('[TWX]', ...args);
+  if (getSettings().debugLogging) console.info('[TWX]', ...args);
+}
+
+function notify(message: string): void {
+  if (getSettings().showErrorAlerts) alert(`Twitter/X Downloader\n\n${message}`);
+}
+
+function withPhotoQuality(item: MediaItem): MediaItem {
+  if (item.type !== 'photo') return item;
+  try {
+    const url = new URL(item.bestUrl);
+    if (url.hostname !== 'pbs.twimg.com') return item;
+    url.searchParams.set('name', getSettings().photoQuality);
+    return { ...item, bestUrl: url.toString() };
+  } catch {
+    return item;
+  }
 }
 
 // Resolves as soon as a GraphQL response provides the media, instead of
@@ -491,6 +508,8 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
     actionBar.closest<HTMLElement>(TWEET_SELECTOR) ??
     scope;
   if (cell?.querySelector('.twx-btn-wrap')) return;
+  // Media can render after the action bar; later scans add the button then.
+  if (getSettings().buttonMode === 'media' && !articleHasMedia(cell ?? scope ?? actionBar)) return;
   // X keeps previous routes mounted but hidden: a button left there for the
   // same tweet must not block the visible one.
   for (const existing of Array.from(
@@ -516,10 +535,10 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
       console.error('[TWX] download failed', error);
       setButtonState(btn, 'error');
       const message = error instanceof Error ? error.message : String(error);
-      alert(
+      notify(
         /context invalidated/i.test(message)
-          ? 'Twitter/X Downloader\n\nThe extension was updated. Reload this page (F5) and try again.'
-          : `Twitter/X Downloader\n\nDownload failed: ${message}`,
+          ? 'The extension was updated. Reload this page (F5) and try again.'
+          : `Download failed: ${message}`,
       );
     });
   });
@@ -576,14 +595,16 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
     }
     if (!data || data.media.length === 0) {
       setButtonState(btn, 'error');
-      alert(
-        'Twitter/X Downloader\n\nNo downloadable media found for this tweet.\n' +
+      notify(
+        'No downloadable media found for this tweet.\n' +
           'Try opening the tweet on its own page so the API response is captured.',
       );
       return;
     }
     debugLog('resolved', source, data);
 
+    const template = getSettings().filenameTemplate;
+    data = { ...data, media: data.media.map(withPhotoQuality) };
     const total = data.media.length;
     const regularItems = data.media
       .map((item, idx) => ({ item, idx }))
@@ -591,7 +612,7 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
     const results = await downloadMany(
       regularItems.map(({ item, idx }) => ({
         url: item.bestUrl,
-        filename: filenameForTweet(data.username, data.tweetId, item, idx, total),
+        filename: filenameForTweet(data!.username, data!.tweetId, item, idx, total, template),
       })),
     );
 
@@ -601,7 +622,7 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
         ({ item: mediaItem }) =>
           mediaItem.bestUrl.includes('.m3u8') || mediaItem.bestUrl.startsWith('twx-hls:'),
       )) {
-      const filename = filenameForTweet(data.username, data.tweetId, item, idx, total);
+      const filename = filenameForTweet(data.username, data.tweetId, item, idx, total, template);
       try {
         debugLog('rebuilding HLS', item.bestUrl);
         saveBlob(
@@ -626,9 +647,7 @@ function injectButton(actionBar: HTMLElement, tweetId: string, scope?: HTMLEleme
 
     setButtonState(btn, 'error');
     const lines = failures.map((f) => `• ${f.filename}: ${f.error ?? 'unknown error'}`);
-    alert(
-      `Twitter/X Downloader\n\n${failures.length} of ${total} download(s) failed:\n\n${lines.join('\n')}`,
-    );
+    notify(`${failures.length} of ${total} download(s) failed:\n\n${lines.join('\n')}`);
   };
 
   wrap.appendChild(btn);
@@ -660,7 +679,9 @@ function tweetIdFromActionBar(actionBar: HTMLElement): string | null {
   // Other role="group" elements (media grids, cards) also contain status
   // links, so everything below only applies to bars shaped like action bars.
   if (!looksLikeActionBar(actionBar)) return null;
-  if (actionBar.querySelector('a[href*="/photo/"], a[href*="/video/"], img, video')) return null;
+  if (actionBar.querySelector('a[href*="/photo/"], a[href*="/video/"], img[src*="/media/"], video')) {
+    return null;
+  }
 
   // Profile and home timelines render reply as a plain button. The views
   // counter still links to /status/<id>/analytics inside the same bar.
@@ -669,15 +690,74 @@ function tweetIdFromActionBar(actionBar: HTMLElement): string | null {
   );
   if (analyticsId) return analyticsId;
 
-  // Last resort: walk up to the smallest ancestor that contains the tweet's
-  // timestamp link. The first timestamp in document order is the outer tweet,
-  // so quoted tweets inside the same cell do not take over.
+  return tweetIdNear(actionBar);
+}
+
+const PERMALINK_PATTERN = /^(?:https?:\/\/[^/]+)?\/[^/]+\/status\/(\d+)\/?(?:[?#]|$)/;
+const MEDIA_LINK_PATTERN = /\/status\/(\d+)\/(?:photo|video)\//;
+
+// Walks up to the smallest ancestor that identifies the tweet. The first
+// timestamp/permalink in document order is the outer tweet, so quoted tweets
+// inside the same cell do not take over. X does not always render the
+// timestamp as <time>, so a bare permalink is accepted as well.
+function tweetIdNear(actionBar: HTMLElement): string | null {
+  const boundary = tweetBoundary(actionBar);
   let current: HTMLElement | null = actionBar.parentElement;
-  for (let depth = 0; current && current !== document.body && depth < 20; depth += 1) {
+  for (let depth = 0; current && current !== document.body && depth < 25; depth += 1) {
     const timeLink = current.querySelector('a[href*="/status/"] time')?.closest<HTMLAnchorElement>('a');
-    const id = statusIdFromLink(timeLink ?? null);
-    if (id) return id;
+    const timeId = statusIdFromLink(timeLink ?? null);
+    if (timeId) return timeId;
+    for (const link of Array.from(current.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'))) {
+      const id = link.getAttribute('href')?.match(PERMALINK_PATTERN)?.[1];
+      if (id) return id;
+    }
+    if (current === boundary) break;
     current = current.parentElement;
+  }
+  // Media-only cards still link to /status/<id>/photo/<n>.
+  const scope = boundary ?? actionBar.parentElement;
+  for (const link of Array.from(scope?.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]') ?? [])) {
+    const id = link.getAttribute('href')?.match(MEDIA_LINK_PATTERN)?.[1];
+    if (id) return id;
+  }
+  return null;
+}
+
+// Used when X stops marking the action bar with role="group": the bar is the
+// lowest row of at least four icon controls in the tweet, and its container is
+// the closest element holding all of them.
+function findStructuralActionBar(root: HTMLElement): HTMLElement | null {
+  const controls = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [role="button"], a[href]'),
+  )
+    .filter((control) => {
+      if (!control.querySelector('svg')) return false;
+      if (control.closest('video, [data-testid="videoComponent"], [data-testid="tweetPhoto"]')) return false;
+      const owner = control.closest<HTMLElement>(`${TWEET_SELECTOR}, [data-testid="cellInnerDiv"]`);
+      return owner === root || (!!owner && root.contains(owner) && !owner.matches(TWEET_SELECTOR));
+    })
+    .map((control) => ({ control, rect: control.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.width > 0 && rect.height > 0 && rect.height <= 60);
+
+  const rows: Array<{ y: number; items: HTMLElement[] }> = [];
+  for (const { control, rect } of controls) {
+    const y = rect.top + rect.height / 2;
+    const row = rows.find((candidate) => Math.abs(candidate.y - y) <= 6);
+    if (row) row.items.push(control);
+    else rows.push({ y, items: [control] });
+  }
+
+  const sorted = rows.filter((row) => row.items.length >= 4).sort((a, b) => b.y - a.y);
+  for (const row of sorted) {
+    let container: HTMLElement | null = row.items[0].parentElement;
+    while (container && !row.items.every((item) => container!.contains(item))) {
+      container = container.parentElement;
+    }
+    if (!container || !root.contains(container)) continue;
+    const rect = container.getBoundingClientRect();
+    if (rect.height > 80) continue;
+    if (container.querySelector('time, img[src*="/media/"], video, [data-testid="tweetText"]')) continue;
+    return container;
   }
   return null;
 }
@@ -702,6 +782,20 @@ function scan() {
     const actionBar = findActionBar(article);
     if (tweetId && actionBar) injectButton(actionBar, tweetId, article);
   });
+
+  // Newer X layouts may drop role="group" from the action bar. Locate it from
+  // its shape instead, for every tweet that still has no button.
+  document
+    .querySelectorAll<HTMLElement>(`${TWEET_SELECTOR}, [data-testid="cellInnerDiv"]`)
+    .forEach((root) => {
+      if (root.querySelector('.twx-btn-wrap')) return;
+      if (root.matches('[data-testid="cellInnerDiv"]') && root.querySelector(TWEET_SELECTOR)) return;
+      if (root.parentElement?.closest(TWEET_SELECTOR)) return;
+      const actionBar = findStructuralActionBar(root);
+      if (!actionBar) return;
+      const tweetId = tweetIdNear(actionBar);
+      if (tweetId) injectButton(actionBar, tweetId, findTweetScope(actionBar, tweetId));
+    });
 
   // When replies are restricted, X omits the reply link used by the primary
   // detector. On a permalink, locate the compact horizontal action group
@@ -770,10 +864,17 @@ function startDomObserver() {
   scan();
 }
 
+function onSettingsChanged(settings: Settings, previous: Settings): void {
+  if (settings.buttonMode === previous.buttonMode) return;
+  // Rebuild the buttons so the new visibility rule applies to visible tweets.
+  document.querySelectorAll('.twx-btn-wrap').forEach((wrap) => wrap.remove());
+  scheduleScan(0);
+}
+
 export function initTwitterModule() {
   if (twitterModuleStarted) return;
   twitterModuleStarted = true;
   bindGraphqlListener();
-  startDomObserver();
+  void watchSettings(onSettingsChanged).finally(startDomObserver);
 }
 
